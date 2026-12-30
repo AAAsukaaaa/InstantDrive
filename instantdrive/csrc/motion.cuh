@@ -67,10 +67,9 @@ __global__ void prepareMotion(Cameras cams,const float3* xyz) {
     if(pair_overflow::overflowed()) return;
     int4 range=ds.ranges[blockIdx.x];
     int b=blockIdx.y,uid=cams.uid(b),id=range.z,i=range.x+threadIdx.x;
-    if(i>=range.y || !mActive(uid,id)) return;
+    if(id<ds.cars || i>=range.y || !mActive(uid,id)) return;
     int u=b*ds.rigid+i;
     ds.itemGrad[u*2]={}; ds.itemGrad[u*2+1]={};
-    if(id<ds.cars) return;
     float3 p;
     float z=0.f;
     if(id<ds.cars+ds.fields) {
@@ -90,7 +89,7 @@ __global__ void motionAdjoint(Cameras cams) {
     if(pair_overflow::overflowed()) return;
     int4 range=ds.ranges[blockIdx.x];
     int b=blockIdx.y,uid=cams.uid(b),id=range.z,i=range.x+threadIdx.x;
-    if(!mActive(uid,id)) return;
+    if(id<ds.cars || !mActive(uid,id)) return;
     int u=b*ds.rigid+i;
     float3 f={},m={};
     if(i<range.y) {
@@ -107,6 +106,10 @@ __global__ void motionAdjoint(Cameras cams) {
             } else skinVertex<true>(uid/5,i,f);
         }
     }
+    // Each chunk belongs to one actor. Do not reduce six zero components
+    // for an entire warp if this camera saw no contribution from the chunk.
+    if(!__any_sync(FULL, f.x!=0.f || f.y!=0.f || f.z!=0.f ||
+                        m.x!=0.f || m.y!=0.f || m.z!=0.f)) return;
     float data[6]={f.x,f.y,f.z,m.x,m.y,m.z};
     float* grad=ds.actorState+32*((uid/5)*ds.actors+id)+18;
     #pragma unroll

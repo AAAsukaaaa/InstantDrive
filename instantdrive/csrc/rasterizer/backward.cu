@@ -743,8 +743,8 @@ __device__ __forceinline__ void zeroProjectedGradView(
 		dL_dmean2D_abs[splat] = make_float2(0.f, 0.f);
 }
 
-constexpr int kProjectedGradZeroThreads = 32;
-static_assert(kProjectedGradZeroThreads == 32, "projected gradient clearing uses one warp per block");
+constexpr int kProjectedGradZeroThreads = 128;
+static_assert(kProjectedGradZeroThreads % 32 == 0, "one visibility word per warp");
 template<int B>
 __global__ void __launch_bounds__(kProjectedGradZeroThreads) zeroVisibleProjectedGradsCUDA(
 	int P, const unsigned int* __restrict__ visibility_filter_bits, float* __restrict__ projected_grads,
@@ -755,13 +755,15 @@ __global__ void __launch_bounds__(kProjectedGradZeroThreads) zeroVisibleProjecte
 	const int idx = (int)cg::this_grid().thread_rank();
 	resetEntropyCounts(entropy_reset, idx == 0);
 	const int words = visibilityWords(P);
-	static_assert(B <= kProjectedGradZeroThreads, "camera counts fit one warp");
+	if ((idx >> 5) >= words)
+		return;
+	static_assert(B <= 32, "camera counts fit one warp");
 	bool visible_any = false;
 	#pragma unroll
 	for (int cam = 0; cam < B; ++cam)
 	{
 		const unsigned int word = __ldg(visibility_filter_bits + cam * words + (idx >> 5));
-		if (entropy_counts != nullptr && (int)threadIdx.x == cam && word != 0u)
+		if (entropy_counts != nullptr && (threadIdx.x & 31) == cam && word != 0u)
 			atomicAdd(entropy_counts + cam, __popc(word));
 		if (((word >> (idx & 31)) & 1u) != 0u)
 		{
@@ -794,7 +796,8 @@ void CudaRasterizer::clearProjectedGrads(int B, int P, const unsigned int* visib
 {
 	dispatchBatch<1>(B, [&](auto b) {
 		constexpr int NB = decltype(b)::value;
-		launch_graph::launchOrRecord(stream, record, zeroVisibleProjectedGradsCUDA<NB>, dim3(visibilityWords(P)),
+		launch_graph::launchOrRecord(stream, record, zeroVisibleProjectedGradsCUDA<NB>,
+			dim3(blocksFor(P, kProjectedGradZeroThreads)),
 			dim3(kProjectedGradZeroThreads), 0u,
 			P, visibility_filter_bits, projected_grads, dL_dmean2D_abs, entropy_counts, entropy_reset);
 	});

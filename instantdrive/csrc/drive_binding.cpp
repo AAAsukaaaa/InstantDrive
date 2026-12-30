@@ -22,7 +22,7 @@ void bindDriveApi(py::module_& m) {
         TORCH_CHECK(a.actors>0 && a.actors==a.cars+a.fields+a.bodies && a.cars>=0 && a.bodies>=0 &&
           a.fields>=0 && a.carPoints>=0 && a.carPoints<=a.rigid-a.bodies*6890 &&
           a.chunks>0 && a.knots>1 && a.knots<=256 && (a.axes==1 || a.axes==3),"Invalid actor dimensions");
-        TORCH_CHECK(a.frames>0 && a.skySize>0 && a.steps>=0 && a.rayCount>0 && a.stride>=a.rayCount
+        TORCH_CHECK(a.frames>0 && a.skySize>0 && a.steps>=0 && a.rayCount>0 && a.stride>0
             && a.maxPixels>0 && a.rigid>=0 && a.capacity>a.rigid, "Bad scene dimensions");
         n=0;
         a.depthWeight=f[n++]; a.maskWeight=f[n++]; a.skyLR=f[n++]; a.affineLR=f[n++];
@@ -48,7 +48,14 @@ void bindDriveApi(py::module_& m) {
         a.sky=(float4*)take(s*4); a.skyMoment=(float4*)take(s*4); a.skyVariance=(float4*)take(s*4);
         a.skyGrad=(float4*)take(s*4); a.queue=(int*)take(s,at::kInt);
         a.counter=(int*)take(8+v,at::kInt);
-        a.bits=(unsigned char*)take(a.steps ? v*wh : 0,at::kByte); a.rays=(int2*)take(v*a.stride*2,at::kInt);
+        // Each block of 64 pixels has a uniform label or an offset into the packed payload.
+        TORCH_CHECK(!a.steps || (a.stride>=v && wh<=INT32_MAX-63 && wh*v<INT32_MAX),
+                    "Bad packed target dimensions");
+        a.bits=(unsigned char*)take(a.steps ? v*((wh+63)/64)*4 : 0,at::kByte);
+        TORCH_CHECK(ts[n-1].numel()<=INT32_MAX && (reinterpret_cast<uintptr_t>(a.bits)&3)==0,
+                    "Bad label buffer alignment or size");
+        a.maskBytes=int(ts[n-1].numel());
+        a.rays=(int2*)take(a.steps ? 2LL*a.stride : 2*v,at::kInt);
         a.depth=(float*)take(a.capacity); a.depthGrad=(float*)take(a.capacity);
         a.raw=(unsigned*)take(wh*3,at::kInt); a.bgDot=(unsigned*)take(wh,at::kInt);
         a.diag=(float*)take(16,at::kFloat);

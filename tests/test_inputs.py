@@ -11,8 +11,16 @@ import numpy as np
 from PIL import Image
 
 from instantdrive.checkpoint import output_shapes
-from instantdrive.profiles import PROFILES, choose_profile
-from instantdrive.waymo import actors, calibration, mask_folder, project_frame, resolve_scene
+from instantdrive.profiles import PROFILES, choose_profile, scene_budget
+from instantdrive.waymo import (
+    actors,
+    allocate_vehicle_points,
+    calibration,
+    mask_folder,
+    pack_rays,
+    project_frame,
+    resolve_scene,
+)
 
 
 def track(kind, distance, timesteps=(0, 1)):
@@ -48,6 +56,32 @@ class Inputs(unittest.TestCase):
 
     def write_tracks(self, data):
         (self.path / "instances" / "instances_info.json").write_text(json.dumps(data), encoding="utf-8")
+
+    def test_cache_invalidation(self):
+        from instantdrive.input_cache import signature
+
+        args = SimpleNamespace(
+            input=self.path,
+            seed=0,
+            width=960,
+            decode="fast",
+            vehicle_cap=2200,
+            deform_cap=1024,
+            adaptive_vehicles=True,
+            matte_rays=12288,
+            matte_weight=0.005,
+        )
+        start = signature(args)
+        self.assertEqual(signature(args), start)
+        args.seed = 7
+        self.assertNotEqual(signature(args), start)
+        args.seed = 0
+        f = self.path / "images" / "000_1.jpg"
+        f.write_bytes(b"changed")
+        after = signature(args)
+        self.assertNotEqual(after, start)
+        f.write_bytes(b"changed size")
+        self.assertNotEqual(signature(args), after)
 
     def test_direct_scene_and_dataset_root(self):
         self.assertEqual(resolve_scene(self.path), self.path.resolve())
@@ -131,6 +165,54 @@ class Inputs(unittest.TestCase):
 
 
 class Resources(unittest.TestCase):
+    def test_native_profiles(self):
+        for name in ("quality8", "fast960"):
+            self.assertEqual(PROFILES[name]["steps"], 41400)
+            self.assertEqual(PROFILES[name]["width"], 960)
+        self.assertEqual(PROFILES["quality8"]["cutover"], PROFILES["quality"]["cutover"])
+
+    def test_vehicle_points(self):
+        data = {7: 3200000, 2: 1, 10: 4600, 3: 0, 4: 9111, 5: 8051, 6: 38000}
+        for cap in [1, 2000, 4000, 6600]:
+            result = allocate_vehicle_points(data, cap)
+            self.assertEqual(sum(result.values()), sum(min(n, cap) for n in data.values()))
+            self.assertEqual(result[2], 1)
+            self.assertEqual(result[3], 0)
+            self.assertTrue(all(0 <= x <= min(6600, data[i]) for i, x in result.items()))
+            self.assertGreaterEqual(result[7], result[10])
+        self.assertEqual(allocate_vehicle_points({}, 2000), {})
+
+    def test_packed_rays(self):
+        depth = np.array([[0, 1, 2, -1], [np.inf, 3, 82, np.nan]], np.float32)
+        labels = np.array([[1, 0, 2, 4], [0, 0, 3, 6]], np.uint8)
+        rays, count, active = pack_rays(depth, labels, 20, 13)
+        self.assertTrue(active)
+        self.assertEqual(count, 3)
+        self.assertEqual(set(rays[:count, 0]), {1, 2, 5})
+        self.assertEqual(rays.dtype, np.int32)
+        np.testing.assert_equal(rays[:count, 1].view(np.float32), depth.ravel()[rays[:count, 0]])
+        np.testing.assert_equal(rays[count:, 1].view(np.float32), (labels.ravel()[rays[count:, 0]] & 2) > 0)
+        self.assertEqual(len(rays), 11)
+        subset, _, _ = pack_rays(depth, labels, 4, 13)
+        self.assertEqual(len(set(subset[count:, 0])), 4)
+        np.testing.assert_equal(subset, pack_rays(depth, labels, 4, 13)[0])
+        empty, count, active = pack_rays(np.zeros_like(depth), np.zeros_like(labels), 8, 13)
+        self.assertFalse(active)
+        self.assertEqual(empty.shape, (0, 2))
+        self.assertEqual(count, 0)
+
+    def test_scene_budget(self):
+        for n, mode in [(1, "open"), (60, "busy")]:
+            args = SimpleNamespace(**PROFILES["fast960"], free_mib=6000)
+            meta = {"tracks": [{"points": 1500} for _ in range(n)]}
+            scene_budget(args, meta)
+            self.assertEqual(args.budget_mode, mode)
+            self.assertEqual(args.steps, 41400)
+            self.assertEqual(args.width, 960)
+            self.assertEqual(args.warmup, 0)
+            self.assertLessEqual(meta["seed_points"] + 1500 * n, args.capacity // 2)
+            self.assertLessEqual(args.initial_capacity, args.capacity // 2)
+
     def test_memory_tiers(self):
         self.assertEqual(choose_profile(20000), "quality")
         self.assertEqual(choose_profile(6000), "laptop")

@@ -201,29 +201,17 @@ struct PairRequest
 
 __device__ __forceinline__ uint32_t reserveBlockPairs(const uint32_t count, unsigned int* emit_counter)
 {
-	constexpr int kWarps = kPreprocessThreads / 32;
-	static_assert(kWarps <= 32, "the first warp scans the warp totals");
-	__shared__ uint32_t warp_base[kWarps];
-	const int lane = (int)(threadIdx.x & 31);
-	const uint32_t inclusive = __any_sync(kFullMask, count != 0u) ? warpInclusiveSum(count, lane) : count;
+	// Most warp-aligned Morton ranges are outside the current frustum.
+	// Empty warps need neither a block barrier nor a pair reservation.
+	if (!__any_sync(kFullMask, count != 0u))
+		return 0u;
+	const int lane = int(threadIdx.x & 31);
+	const uint32_t inclusive = warpInclusiveSum(count, lane);
+	uint32_t base = 0u;
 	if (lane == 31)
-		warp_base[threadIdx.x >> 5] = inclusive;
-	__syncthreads();
-
-	if (threadIdx.x < 32)
-	{
-		const uint32_t warp_total = lane < kWarps ? warp_base[lane] : 0u;
-		const uint32_t through = warpInclusiveSum<uint32_t, kWarps>(warp_total, lane);
-		const uint32_t total = __shfl_sync(kFullMask, through, kWarps - 1);
-		uint32_t block_base = 0u;
-		if (lane == 0 && total != 0u)
-			block_base = atomicAdd(emit_counter + FORWARD::kEmitPairs, total);
-		block_base = __shfl_sync(kFullMask, block_base, 0);
-		if (lane < kWarps)
-			warp_base[lane] = block_base + through - warp_total;
-	}
-	__syncthreads();
-	return count != 0u ? warp_base[threadIdx.x >> 5] + inclusive - count : 0u;
+		base = atomicAdd(emit_counter + FORWARD::kEmitPairs, inclusive);
+	base = __shfl_sync(kFullMask, base, 31);
+	return count ? base + inclusive - count : 0u;
 }
 
 template <bool CAMERA_BATCH>

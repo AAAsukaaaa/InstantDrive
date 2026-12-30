@@ -52,86 +52,54 @@ class Views(CameraSet):
         scales = [1.0] + [v for v, _ in schedule.resolution_schedule]
         self.resolution_cameras = [[None] * count for _ in scales]
         maxpix = max(c["width"] * ((c["height"] + 1) & ~1) for c in cams)
-        # Use a single packed pool per view, sized to the observed depth coverage.
-        largest = max(int(np.count_nonzero(cam.depth, axis=(1, 2)).max()) for cam in cameras)
-        stride = ((max(args.rays, largest + args.matte_rays) + 127) // 128) * 128
+        # Store uniform label runs once and use a variable-length ray table. A single busy frame
+        # no longer dictates the allocation for all other views.
+        rows = [cameras[j].ray_sets[t] for t in range(n) for j in range(5)]
+        sizes = np.asarray([len(r) for r, _, _ in rows], dtype=np.int64)
+        stride = int(sizes.sum()) + count
+        if stride >= 2**31 or maxpix * count >= 2**31:
+            raise ValueError("Scene exceeds CUDA index range")
         self.stride = stride
-        self.rays = torch.empty((count, stride, 2), device="cuda", dtype=torch.int32)
-        self.bits = torch.zeros((count, maxpix), device="cuda", dtype=torch.uint8)
+        header = np.zeros((count, 2), dtype=np.int32)
+        header[:, 0] = count + np.cumsum(sizes) - sizes
+        self.rays = torch.from_numpy(np.concatenate([header] + [r for r, _, _ in rows])).cuda()
+        packed = backend.pack_masks([c.mask_bits for c in cameras], maxpix)
+        self.bits = torch.from_numpy(packed).cuda()
+        del packed
         Kinfo = torch.zeros((count, 8), device="cuda")
-        has_dyn = []
+        Kinfo[:, 6:] = torch.tensor(
+            [[h, len(r) - h] for r, h, _ in rows], device="cuda", dtype=torch.float32
+        )
+        self.dynamic = [i for i, (_, _, active) in enumerate(rows) if active]
+        del rows
+        for source in cameras:
+            del source.ray_sets
+        self.rgb_bytes = 0
         for j, c in enumerate(cams):
             h, w, K = c["height"], c["width"], c["K"]
             source = cameras[j]
-            rgb = torch.from_numpy(source.rgb).cuda().permute(0, 3, 1, 2).contiguous()
-            bits = torch.from_numpy(source.mask_bits).cuda()
-            self.bits[j::5, : w * h].copy_(bits.flatten(1))
-            has_dyn.append((bits & 2).flatten(1).any(1))
-            depth = torch.from_numpy(source.depth).cuda().flatten(1)
-            t, pixel = torch.where((depth > 0.01) & (depth < 80.0))
-            hits = torch.bincount(t, minlength=n)
-            if hits.max().item() > stride:
-                raise RuntimeError("Increase LiDAR ray stride for this scene")
-            # Cycle through a shuffled list of real returns, without replacement
-            # until the next pass. All LiDAR pixels remain available.
-            ix = torch.arange(len(t), device="cuda") - (hits.cumsum(0) - hits)[t]
-            order = torch.randperm(stride, device="cuda")
-            perm = torch.argsort(
-                order.expand(n, -1).masked_fill(
-                    torch.arange(stride, device="cuda") >= hits[:, None], stride
-                ),
-                dim=1,
-            )
-            dest = perm[t, ix]
-            self.rays[5 * t + j, dest, 0] = pixel.int()
-            self.rays[5 * t + j, dest, 1] = depth[t, pixel].view(torch.int32)
             Kinfo[j::5, :6] = torch.tensor(
                 [1.0 / K[0][0], 1.0 / K[1][1], K[0][2], K[1][2], w, h], device="cuda"
             )
-            Kinfo[j::5, 6] = hits
-            if args.matte_weight:
-                which = torch.where(has_dyn[-1])[0]
-                if len(which):
-                    binary = ((bits[which] & 2) > 0).float()
-                    ring = F.max_pool2d(binary[:, None], 9, 1, 4)[:, 0]
-                    ft, ix = torch.where(ring.flatten(1) > 0)
-                    sizes = torch.bincount(ft, minlength=len(which))
-                    # Keep every target pixel in the RGB loss. For extra matte
-                    # rays stratify the enlarged silhouette in row-major order.
-                    starts = sizes.cumsum(0) - sizes
-                    sizes = torch.minimum(sizes, (stride - hits[which]).clamp(max=args.matte_rays))
-                    available = torch.diff(torch.cat([starts, starts.new_tensor([len(ft)])]))
-                    ft = torch.repeat_interleave(torch.arange(len(which), device="cuda"), sizes)
-                    seq = torch.arange(len(ft), device="cuda") - (sizes.cumsum(0) - sizes)[ft]
-                    loc = ((seq + torch.rand(len(ft), device="cuda")) * available[ft] / sizes[ft]).long()
-                    ix = ix[starts[ft] + torch.minimum(loc, available[ft] - 1)]
-                    dest = torch.argsort(
-                        torch.rand((len(which), stride), device="cuda").masked_fill(
-                            torch.arange(stride, device="cuda") >= sizes[:, None], 2.0
-                        ),
-                        dim=1,
-                    )[ft, seq]
-                    actual = which[ft]
-                    self.rays[5 * actual + j, hits[actual] + dest, 0] = ix.int()
-                    self.rays[5 * actual + j, hits[actual] + dest, 1] = binary.flatten(1)[ft, ix].view(
-                        torch.int32
-                    )
-                    Kinfo[5 * which + j, 7] = sizes.float()
-                    del binary, ring, ft, seq, loc, actual, starts, sizes
+            rgb = torch.empty((n, 3, h, w), device="cuda", dtype=torch.uint8)
+            # Bounded staging also avoids large temporary tensors on WDDM.
+            for start in range(0, n, 12):
+                stop = min(start + 12, n)
+                part = torch.from_numpy(source.rgb[start:stop]).cuda()
+                rgb[start:stop].copy_(part.permute(0, 3, 1, 2))
+                del part
             for li, scale in enumerate(scales):
                 hh, ww = round(h / scale), round(w / scale)
-                samples = (
-                    rgb
-                    if not li
-                    else torch.cat(
-                        [
+                samples = rgb
+                if li:
+                    samples = torch.empty((n, 3, hh, ww), device="cuda", dtype=torch.uint8)
+                    for start in range(0, n, 8):
+                        x = rgb[start : start + 8]
+                        samples[start : start + 8].copy_(
                             F.interpolate(x.float(), (hh, ww), mode="area").round().byte()
-                            for x in rgb.split(24)
-                        ]
-                    )
-                )
-                valid = torch.ones((n, 1, hh, ww), dtype=torch.uint8, device="cuda")
-                rgba = torch.cat([samples, valid], 1).contiguous()
+                        )
+                    del x
+                self.rgb_bytes += samples.numel()
                 for i in range(n):
                     uid = i * 5 + j
                     view, pos, _ = transforms[uid]
@@ -141,14 +109,16 @@ class Views(CameraSet):
                         (view, pos, axes[uid]),
                         w / (2 * K[0][0]),
                         h / (2 * K[1][1]),
-                        rgba,
-                        rgba[i],
+                        samples,
+                        samples[i],
                         i,
                     )
-            # The RGB target is shared by structure estimation and the loss.
-            del rgba, samples, valid, rgb, bits, depth, t, pixel, hits, perm, ix, dest
+            del samples, rgb, source
             cameras[j] = None
-        self.dynamic = torch.nonzero(torch.stack(has_dyn, 1).flatten()).flatten().tolist()
+        print(
+            f"Target storage MiB: RGB {self.rgb_bytes / 2**20:.1f}, masks {self.bits.numel() / 2**20:.1f}, depth and matte {self.rays.numel() * 4 / 2**20:.1f}",
+            flush=True,
+        )
         order = list(range(count))
         random.shuffle(order)
         # Spread the first few hundred views over the entire trajectory.
@@ -246,6 +216,7 @@ class Views(CameraSet):
             if min(c.uid // 5, self.frames - 1 - c.uid // 5) < 6 and c.resolution_key == shapes[c.uid]
         ]
         side = [i for i, c in enumerate(selected) if c.uid % 5 >= 2 and c.resolution_key == shapes[c.uid]]
+        native_counts = np.zeros_like(self.counts)
         for step, batch in batches:
             if (
                 self.side_every
@@ -270,7 +241,17 @@ class Views(CameraSet):
             if len({selected[i].resolution_key for i in batch}) != 1:
                 raise RuntimeError("Inconsistent camera shapes")
             for i in batch:
-                self.counts[selected[i].uid] += 1
+                camera = selected[i]
+                self.counts[camera.uid] += 1
+                if camera.resolution_key == shapes[camera.uid]:
+                    native_counts[camera.uid] += 1
         if self.counts.min() == 0:
             raise RuntimeError("Not all five-camera images were sampled")
+        self.coverage = {
+            "full_views": int(native_counts.sum()),
+            "warmup_views": int((self.counts - native_counts).sum()),
+            "native_loss_pixels": sum(int(native_counts[u]) * w * h for u, (h, w) in shapes.items()),
+            "min_visits_per_native_pixel": int(native_counts.min()),
+            "views_with_all_native_pixels": int(np.count_nonzero(native_counts)),
+        }
         return batches, selected, stacked

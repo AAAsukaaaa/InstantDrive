@@ -16,18 +16,19 @@ from .checkpoint import snapshot, write_json
 from .engine import prepare_render_state, prepare_training_state
 from .engine.model import BasicPointCloud, GaussianModel
 from .engine.schedule import training_schedule
+from .input_cache import prepared_inputs
 from .motion import Actors
-from .profiles import MIB, optimizer
+from .profiles import MIB, optimizer, scene_budget
 from .seeds import draw
 from .views import Views
-from .waymo import prepare
 
 
 def train(args, start_wall):
     out = args.output
     folder = args.cache
     torch.cuda.reset_peak_memory_stats()
-    meta, cameras, points, initial_rgb = prepare(args)
+    (meta, cameras, points, initial_rgb), input_cache = prepared_inputs(args)
+    scene_budget(args, meta)
     inputs_ready = time.perf_counter()
     meta, static_xyz, static_rgb = draw(meta, points, initial_rgb)
     del points, initial_rgb
@@ -86,20 +87,28 @@ def train(args, start_wall):
         bg_color=(0.0, 0.0, 0.0),
     )
     state = prepare_training_state(scene, opt, schedule)
+    if args.profile == "fast960" and (
+        views.coverage["warmup_views"] or views.coverage["views_with_all_native_pixels"] != meta["images"]
+    ):
+        raise RuntimeError("Incomplete native training grid")
+    torch.cuda.empty_cache()
     torch.cuda.synchronize()
     start = time.perf_counter()
     print("Joint training ready after", round(start - start_wall, 3), "s")
     min_free = torch.cuda.mem_get_info()[0]
     max_extra = 0
     max_count = len(g.get_xyz)
+    desktop_window = 32 if args.profile in ("fast960", "quality8") else 128
     for step in range(1, opt.iterations):
         state.train_step(step)
         if step in schedule.density_iterations:
             state.densify_and_prune(step)
+            if args.profile in ("quality8", "fast960") and step in (400, 700, 1000, 1600, 1900):
+                torch.cuda.empty_cache()
             max_count = max(max_count, len(g.get_xyz))
             if max_count > args.capacity // 2:
                 raise RuntimeError("Exceeded point budget")
-        if args.profile != "quality" and step % 128 == 0:
+        if args.profile != "quality" and step % desktop_window == 0:
             # Bound the queued GPU work on a desktop that also drives a display.
             torch.cuda.synchronize()
         if step % 1000 == 0 or step == args.steps or step in (1, 200, 400, 600, 800):
@@ -152,6 +161,11 @@ def train(args, start_wall):
     report.update(
         frames=meta["frames"],
         training_width=args.width,
+        pixel_sampling=views.coverage,
+        desktop_sync_interval=desktop_window if args.profile != "quality" else None,
+        target_rgb_bytes=views.rgb_bytes,
+        target_mask_bytes=views.bits.numel(),
+        target_ray_bytes=views.rays.numel() * 4,
         tracked_by_class=dict(Counter(t["kind"] for t in actors.tracks)),
         tracked_by_model=dict(Counter(t["node"] for t in actors.tracks)),
         actor_points=n,
@@ -160,6 +174,7 @@ def train(args, start_wall):
         all_views=meta["images"],
         unobserved_tracks=len(meta["unobserved"]),
         preparation_sec=meta["preparation_seconds"],
+        input_cache=input_cache,
         free_mib_at_start=args.free_mib,
         device_total_mib=args.total_mib,
         min_free_mib=min_free // MIB,

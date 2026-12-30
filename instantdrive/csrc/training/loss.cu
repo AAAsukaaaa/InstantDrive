@@ -180,8 +180,7 @@ __global__ void __launch_bounds__(kLossThreads) fusedssimCUDA(int H, int W, int 
         const float sum_xy = roll(moment_sums[CROSS],
             tap[0].x * tap[0].y + tap[2].x * tap[2].y + ratio1 * tap[1].y, ratio);
 
-        const bool inside = unsigned(x + 1) < unsigned(W) && unsigned(y + o - 1) < unsigned(H)
-            && view.img2[3 * H * W + (y + o - 1) * W + x + 1] != 0;
+        const bool inside = unsigned(x + 1) < unsigned(W) && unsigned(y + o - 1) < unsigned(H);
         const float3 d = ssimDerivatives(edge_sq * sum_x, sum_x, edge_sq * sum_y, sum_y, sum_xx, sum_yy,
             sum_xy, C1, scaled_C2, edge_sq);
         const float derivative[kDerivatives] = {inside ? d.x : 0.0f, inside ? d.y : 0.0f, inside ? d.z : 0.0f};
@@ -193,8 +192,7 @@ __global__ void __launch_bounds__(kLossThreads) fusedssimCUDA(int H, int W, int 
           filtered[i] = roll(filtered_sums[i], sum, ratio);
         }
         const int ox = x + kStripHalo, oy = y + o - kStripHalo;
-        const bool valid = unsigned(ox) < unsigned(W) && unsigned(oy) < unsigned(H)
-            && view.img2[3 * H * W + oy * W + ox] != 0;
+        const bool valid = unsigned(ox) < unsigned(W) && unsigned(oy) < unsigned(H);
         grad[o] = valid ? pixelGradient(weights, filtered[0], filtered[1], filtered[2], center[o].x, center[o].y) : 0.f;
         center[o] = tap[2];
       }

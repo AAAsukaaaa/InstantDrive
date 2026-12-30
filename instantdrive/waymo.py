@@ -93,7 +93,8 @@ class CameraBuffers:
         shape = (len(ego), self.HEIGHT, self.WIDTH)
         self.rgb = np.empty((*shape, 3), np.uint8)
         self.mask_bits = np.empty(shape, np.uint8)
-        self.depth = np.empty(shape, np.float32)
+        self.depth = [None] * len(ego)
+        self.ray_sets = [None] * len(ego)
         self.reduction = cv2.IMREAD_REDUCED_COLOR_4 if scale <= 0.25 else cv2.IMREAD_REDUCED_COLOR_2
 
     def decode(self, t):
@@ -173,7 +174,7 @@ def actors(path, frames, origin, smpl_model):
     return objects, human
 
 
-def project_frame(path, t, ego, cameras, objects, seed):
+def project_frame(path, t, ego, cameras, objects, seed, projector=None):
     binary = path / "lidar" / f"{t:03d}.bin"
     if binary.is_file():
         a = np.fromfile(binary, np.float32)
@@ -189,10 +190,15 @@ def project_frame(path, t, ego, cameras, objects, seed):
     for cam in cameras:
         K, C = cam.k, cam.cam_to_worlds[t].numpy()
         uvz = (xyz - C[:3, 3]) @ (K @ C[:3, :3].T).T
+        if projector is not None:
+            cam.depth[t] = projector(uvz, cam.rgb[t], cam.mask_bits[t], rgb, visible, bits)
+            continue
         x, y, z = uvz.T
         idx = np.flatnonzero((z > 0.2) & (x >= 0) & (x < cam.WIDTH * z) & (y >= 0) & (y < cam.HEIGHT * z))
         u, v = (uvz[idx, :2] / z[idx, None]).astype(np.int32).T
         u, v = np.minimum(u, cam.WIDTH - 1), np.minimum(v, cam.HEIGHT - 1)
+        if cam.depth[t] is None:
+            cam.depth[t] = np.empty((cam.HEIGHT, cam.WIDTH), np.float32)
         depth = cam.depth[t]
         depth.fill(np.inf)
         np.minimum.at(depth, (v, u), z[idx])
@@ -233,6 +239,64 @@ def project_frame(path, t, ego, cameras, objects, seed):
     return xyz[static], rgb[static], parts, [raw, len(xyz), len(seen)]
 
 
+def pack_rays(depth, labels, max_matte, seed):
+    """Keep every valid nearest-depth sample and stratify the moving silhouette region."""
+    rng = np.random.default_rng(seed)
+    flat = depth.reshape(-1)
+    pixels = np.flatnonzero((flat > 0.01) & (flat < 80.0)).astype(np.int32)
+    rng.shuffle(pixels)
+    moving = labels & 2
+    dynamic = bool(moving.any())
+    matte = np.empty(0, dtype=np.int32)
+    if max_matte and dynamic:
+        ring = cv2.dilate(moving, np.ones((9, 9), dtype=np.uint8))
+        matte = np.flatnonzero(ring)
+        if len(matte) > max_matte:
+            indices = ((np.arange(max_matte) + rng.random(max_matte)) * (len(matte) / max_matte)).astype(
+                np.int64
+            )
+            matte = matte[indices]
+        rng.shuffle(matte)
+    m = len(pixels)
+    rays = np.empty((m + len(matte), 2), dtype=np.int32)
+    rays[:m, 0] = pixels
+    rays[:m, 1] = flat[pixels].view(np.int32)
+    rays[m:, 0] = matte
+    rays[m:, 1] = (moving.reshape(-1)[matte] > 0).astype(np.float32).view(np.int32)
+    return rays, m, dynamic
+
+
+def allocate_vehicle_points(counts, cap):
+    """Share the same overall rigid budget using observed returns per track."""
+    if cap < 1 or any(n < 0 for n in counts.values()):
+        raise ValueError("Vehicle counts must be nonnegative and cap positive")
+    if not counts:
+        return {}
+    n = np.asarray(list(counts.values()), dtype=np.int64)
+    budget = int(np.minimum(n, cap).sum())
+    low = np.minimum(n, max(1, cap // 3))
+    high = np.minimum(n, max(cap, 6600))
+    weight = np.sqrt(n)
+    # Clip both tails. Keep sparse tracks represented and prevent a single
+    # nearby object from consuming the entire actor budget.
+    left, right = 0.0, float(high.max())
+    for _ in range(40):
+        mid = (left + right) * 0.5
+        if np.clip(mid * weight, low, high).sum() <= budget:
+            left = mid
+        else:
+            right = mid
+    raw = np.clip(left * weight, low, high)
+    selected = raw.astype(np.int64)
+    spare = budget - int(selected.sum())
+    eligible = np.flatnonzero(selected < high)
+    order = np.argsort((selected - raw)[eligible], kind="stable")
+    selected[eligible[order[:spare]]] += 1
+    if int(selected.sum()) != budget:
+        raise RuntimeError("Could not balance the vehicle point budget")
+    return dict(zip(counts, selected.tolist()))
+
+
 def prepare(a):
     start = perf_counter()
     path = a.input.resolve()
@@ -252,22 +316,40 @@ def prepare(a):
     objects, human = actors(path, frames, origin, a.smpl_model)
     cameras = [CameraBuffers(path, j, poses, a.scale, a.people, a.decode) for j in range(5)]
 
+    from _instantdrive import project_cloud
+
     def frame(t):
         for cam in cameras:
             cam.decode(t)
-        return project_frame(path, t, ego[t], cameras, objects, a.seed)
+        points = project_frame(path, t, ego[t], cameras, objects, a.seed, project_cloud)
+        for j, cam in enumerate(cameras):
+            cam.ray_sets[t] = pack_rays(
+                cam.depth[t], cam.mask_bits[t], a.matte_rays if a.matte_weight else 0, a.seed + 5 * t + j
+            )
+            cam.depth[t] = None
+        return points
 
     print(f"Reading {frames} frames, {frames * 5} views, {a.workers} workers", flush=True)
     with ThreadPoolExecutor(max_workers=a.workers) as pool:
         init = pool.submit(make_smpl, objects, human, cameras, cache, a.smpl_model)
         chunks = list(pool.map(frame, range(frames)))
         init.result()
+    for c in cameras:
+        del c.depth
     counts = np.sum([c[3] for c in chunks], axis=0).tolist()
     if (path / "input_validation.json").exists():
         val = json.loads((path / "input_validation.json").read_text())
         if val["frames"] != frames or val["images"] != frames * 5 or val["lidar_points"] != counts[0]:
             raise ValueError("Raw input coverage does not match the validation record")
     tracks, ignored = [], []
+    budgets = {}
+    if a.adaptive_vehicles:
+        observed = {
+            i: sum(len(row[2][i][0]) for row in chunks if i in row[2])
+            for i, o in objects.items()
+            if o["node"] == "RigidNodes"
+        }
+        budgets = allocate_vehicle_points(observed, a.vehicle_cap)
     for i, o in objects.items():
         hits = [(t, c[2][i]) for t, c in enumerate(chunks) if i in c[2]]
         if o["node"] != "SMPLNodes" and not hits:
@@ -282,6 +364,7 @@ def prepare(a):
             rgb = np.empty((0, 3), np.uint8)
         total = len(pts)
         limit = {"RigidNodes": a.vehicle_cap, "SMPLNodes": 4096, "DeformableNodes": a.deform_cap}[o["node"]]
+        limit = budgets.get(i, limit)
         if total > limit:
             choice = np.random.default_rng(a.seed + i).choice(total, limit, replace=False)
             pts, rgb = pts[choice], rgb[choice]

@@ -27,6 +27,9 @@ def parser():
     fit.add_argument("--steps", type=int, help="Override the optimizer update count (>=1600)")
     fit.add_argument("--workers", type=int, help="CPU image and point cloud workers")
     fit.add_argument("--seed", type=int, default=0)
+    fit.add_argument(
+        "--input-cache", type=Path, help="Opt-in private cache for repeat fits on unchanged inputs"
+    )
     fit.add_argument("--decode", choices=("fast", "pil"), default="fast")
     fit.add_argument(
         "--smpl-model",
@@ -80,6 +83,12 @@ def main():
             raise FileExistsError(f"Refusing to overwrite a nonempty run directory: {args.output}")
         if args.smpl_model:
             args.smpl_model = args.smpl_model.resolve(strict=True)
+        if args.input_cache:
+            args.input_cache = args.input_cache.expanduser().resolve()
+            if args.smpl_model:
+                raise ValueError("Input cache is available only without a licensed body prior.")
+            if args.input_cache.is_relative_to(args.input) or args.input_cache.is_relative_to(args.output):
+                raise ValueError("Choose a cache directory outside both the scene and the run directory.")
         if args.workers is not None and args.workers < 1:
             raise ValueError("--workers must be positive")
         configure(args)

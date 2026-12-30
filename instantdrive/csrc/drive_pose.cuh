@@ -53,10 +53,32 @@ __device__ __forceinline__ void drivePoseGrad(int idx,int b,const float* view,fl
     driveAccumulate(cam,gc.x); driveAccumulate(cam+1,gc.y); driveAccumulate(cam+2,gc.z);
     driveAccumulate(cam+3,wc.x); driveAccumulate(cam+4,wc.y); driveAccumulate(cam+5,wc.z);
     if(idx<ds.rigid) {
-        // Warps can straddle two owners. Never reduce actor gradients across them.
-        float3* dst=ds.itemGrad+2*(b*ds.rigid+idx);
-        float3 wo=driveCross(p,g);
-        dst[0]=g;
-        dst[1]={wo.x+torque.x,wo.y+torque.y,wo.z+torque.z};
+        const float3 wo=driveCross(p,g);
+        const float3 spin={wo.x+torque.x,wo.y+torque.y,wo.z+torque.z};
+        if(idx<ds.carPoints) {
+            // A rigid point has no deformation adjoint. Send its wrench
+            // directly to the track instead of clearing, writing and reading
+            // a full per-point scratch array on every frame.
+            const int id=ds.owner[idx];
+            const unsigned mask=__activemask();
+            int uniform=0;
+            if(mask==0xffffffffu)
+                __match_all_sync(0xffffffffu,id,&uniform);
+            float* out=ds.actorState+32*((uid/5)*ds.actors+id)+18;
+            float v[6]={g.x,g.y,g.z,spin.x,spin.y,spin.z};
+            #pragma unroll
+            for(int k=0;k<6;++k) {
+                float a=v[k];
+                if(uniform) {
+                    #pragma unroll
+                    for(int j=16;j;j>>=1) a+=__shfl_down_sync(0xffffffffu,a,j);
+                }
+                if((!uniform || (threadIdx.x&31)==0) && a!=0.f) atomicAdd(out+k,a);
+            }
+        } else {
+            float3* dst=ds.itemGrad+2*(b*ds.rigid+idx);
+            dst[0]=g;
+            dst[1]=spin;
+        }
     }
 }

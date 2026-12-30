@@ -243,9 +243,9 @@ inline TrainingCameraBatch TrainingState::makeCameraBatch(const CameraDraw& draw
     TORCH_CHECK(viewpoint_cam.view_rotation.numel() == 11 &&
                 viewpoint_cam.view_rotation.is_contiguous() && viewpoint_cam.view_rotation.is_cuda() &&
                 viewpoint_cam.target.is_contiguous() && viewpoint_cam.target.is_cuda() &&
-                viewpoint_cam.target.dim() == 3 && viewpoint_cam.target.size(0) == 4 &&
+                viewpoint_cam.target.dim() == 3 && viewpoint_cam.target.size(0) == 3 &&
                 viewpoint_cam.target.size(1) == height && viewpoint_cam.target.size(2) == width,
-                "Expected Waymo packed rotations (11) and contiguous RGB+valid targets (4,H,W)");
+                "Expected Waymo packed rotations (11) and contiguous RGB targets (3,H,W)");
     targets.push_back(viewpoint_cam.target);
     if (freq_cameras) {
       const uint64_t draw_index = static_cast<uint64_t>(step) * kMaxBatchViews + freq_cameras->seed_hashes.size();

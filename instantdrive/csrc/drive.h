@@ -12,6 +12,8 @@ struct Drive {
     float *settings, *variables, *moment, *variance, *gradient;
     float4 *sky, *skyMoment, *skyVariance, *skyGrad;
     int *queue, *counter;
+    // Signed 32-bit run codes followed by the nibble payload of mixed blocks.
+    int maskBytes;
     unsigned char *bits;
     int2 *rays;
     float *depth, *depthGrad;

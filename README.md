@@ -62,10 +62,29 @@ python -m instantdrive render outputs\000 --camera 0 --frames 0 50 100 --images 
 | Profile | Training width | Updates | Initial static points, up to | Total point limit |
 | --- | ---: | ---: | ---: | ---: |
 | `quality` | 960 | 41,400 | 900,000 | 3,600,000 |
+| `fast960` | 960 | 41,400 | 596,000 or 840,000 | 880,000 or 1,390,000 |
+| `quality8` | 960 | 41,400 | 900,000 | 2,000,000 |
 | `laptop` | 640 | 16,000 | 300,000 | 1,050,000 |
 | `compact` | 480 | 10,000 | 185,000 | 640,000 |
 
 `auto` selects a profile using free GPU memory at startup. It prefers `quality` from 13 GiB free, `laptop` from 5,000 MiB and `compact` from 3,100 MiB. These thresholds are estimates for sequences of about 200 frames. Every preset uses every frame and all five cameras. Choose `compact` to leave additional margin for other applications. Each GPU process owns one scene. Use `CUDA_VISIBLE_DEVICES` to select the GPU.
+
+### Full-width training on 8 GB cards
+
+Choose `--profile fast960` for full images on all 41,400 updates. All five cameras and all timestamps remain in the training set. On the reference Waymo scenes the forward cameras use 960 × 640 and the side cameras use 960 × 443. The two point limits in the table are chosen before fitting from the actor load and free memory. The `open` variant has at most eight tracks, fewer than 32,000 actor points and at least 5,300 MiB free. The `busy` variant reserves more time for motion and uses less memory. The selected budget and optimizer appear in `settings.json`.
+
+```powershell
+$Data = 'D:\datasets\waymo_processed'
+python -m instantdrive train --data $Data --scene 066 --profile fast960 --output outputs\066_960 --verify
+python -m instantdrive verify outputs\066_960
+python -m instantdrive render outputs\066_960 --camera 0 1 2 3 4 --evaluate $Data --output outputs\066_960\views
+```
+
+The higher-detail `quality8` mode uses the original 649-update half-resolution warmup, the longer two-view phase and a 2-million-point ceiling. It takes longer and consumes more memory. `fast960` checks for at least 4,600 MiB free and `quality8` checks for 5,700 MiB. Large or unusually dense scenes may need more. The original `auto` choices remain unchanged.
+
+For repeated fits, optionally append `--input-cache D:\cache\instantdrive` to the train command. The first run builds local prepared inputs and may take longer. Further runs can reuse the same untrained inputs. Provision several GB per scene and input configuration, use a new run path and keep this cache private. Cache keys rely on file paths, sizes and timestamps. If you preserve all three while changing the input, use a fresh cache folder. Caching is disabled by default and unavailable with `--smpl-model`.
+
+Inspect `train.json` for `updates_verified`, `pixel_sampling`, `input_cache`, `training_sec` and `wall_sec`. Run `build` once before timing. Wall time runs from command initialization through model save. Post-fit verification and video export are timed separately. The 60-second target depends on the scene, GPU power limit and other desktop loads. See [memory layout and update schedule](docs/architecture.md#memory-and-time-on-a-laptop).
 
 Use `--steps` (at least 1,600) to change the update count, `--workers` to tune CPU decoding, `--seed` to set the initialization seed and `--decode pil` to request Pillow RGB resizing. The default uses reduced JPEG decoding. CUDA operations can produce small run-to-run differences.
 

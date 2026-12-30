@@ -482,6 +482,10 @@ __global__ void __launch_bounds__(kShBatchThreads) preprocessAndStepCUDA(const i
 		for (int v = 0; v < B; ++v)
 			visible_views |= (unsigned int)gaussianVisible(visibility_filter_bits + v * visibilityWords(P), idx) << v;
 	}
+	// Sparse Adam and SH update warp-local state only. Morton ordering makes
+	// whole warps invisible on long trajectories, especially in side cameras.
+	if (step.sparse != 0 && !__any_sync(kFullMask, visible_views != 0u))
+		return;
 	float3 mean = {0.0f, 0.0f, 0.0f};
 	const auto covariance = computeCov2DAndStep<B>(idx, P, visible_views, means, scales,
 		rotations, intrinsics, viewmatrix, dL_dmean2D_conic_color, dL_dmean2D_abs, image_indices, step, mean);

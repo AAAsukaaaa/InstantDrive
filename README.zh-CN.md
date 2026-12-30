@@ -77,10 +77,31 @@ python -m instantdrive render outputs\066 --camera 0 1 2 3 4 --evaluate $Data --
 | 配置 | 训练宽度 | 更新次数 | 静态初始点上限 | 总高斯上限 |
 | --- | ---: | ---: | ---: | ---: |
 | `quality` | 960 | 41,400 | 900,000 | 3,600,000 |
+| `fast960` | 960 | 41,400 | 596,000 或 840,000 | 880,000 或 1,390,000 |
+| `quality8` | 960 | 41,400 | 900,000 | 2,000,000 |
 | `laptop` | 640 | 16,000 | 300,000 | 1,050,000 |
 | `compact` | 480 | 10,000 | 185,000 | 640,000 |
 
-`auto` 按启动时可用显存选择配置。可用 13 GiB 以上优先使用 `quality`，可用 5,000 MiB 以上使用 `laptop`，可用 3,100 MiB 以上使用 `compact`。这是根据约 200 帧场景估算的容量，桌面使用和其他 GPU 任务也会影响实际余量。三档都使用完整时间序列和五个相机。想为其他应用多留显存，可指定 `--profile compact`。建议配备 32 GB 系统内存。
+`auto` 按启动时可用显存选择配置。可用 13 GiB 以上优先使用 `quality`，可用 5,000 MiB 以上使用 `laptop`，可用 3,100 MiB 以上使用 `compact`。这是根据约 200 帧场景估算的容量，桌面使用和其他 GPU 任务也会影响实际余量。所有配置均使用完整时间序列和五个相机。想为其他应用多留显存，可指定 `--profile compact`。建议配备 32 GB 系统内存。
+
+### 全画幅 960 像素训练
+
+在 8 GB 显卡上推荐显式指定 `fast960`。41,400 次更新全部使用 960 像素宽的整图，覆盖完整时序和五路相机。Waymo 前三路尺寸为 960 × 640，左右侧相机为 960 × 443。以下命令保留原来的数据目录，并将新结果写入独立文件夹。
+
+```powershell
+$Data = 'D:\datasets\waymo_processed'
+python -m instantdrive train --data $Data --scene 066 --profile fast960 --output outputs\066_960 --verify
+python -m instantdrive verify outputs\066_960
+python -m instantdrive render outputs\066_960 --camera 0 1 2 3 4 --evaluate $Data --output outputs\066_960\views
+```
+
+训练前根据可用显存和动态目标分配点数。运动轨迹不超过 8 条、目标高斯点少于 32,000 且显存可用量达到 5,300 MiB 时，使用 `open` 参数为背景多分配点数。其他情况使用 `busy` 参数，为动态目标预留计算时间。可在 `settings.json` 查看实际配置。
+
+如果优先考虑细节，可指定 `quality8`。它保留原服务器前 649 步半分辨率预热和较长的双视角训练阶段，点数上限为 200 万。显存占用及用时会增加。`fast960` 启动时至少需要 4,600 MiB 可用显存，`quality8` 至少需要 5,700 MiB。更长、更密集的场景可能需要更大余量。
+
+多次训练同一场景时可在训练命令后添加 `--input-cache D:\cache\instantdrive`。首次会生成本机输入缓存，后续复用解码、标定、激光投影和目标输入，每次重新初始化并训练完整模型。每个场景和输入配置需多留数 GB 磁盘空间。缓存默认关闭，不能与 `--smpl-model` 联用。数据文件名、大小和修改时间都没变但内容发生变化时，请改用其他缓存目录。缓存含原始数据派生内容，请保留在本机。
+
+计时前先运行一次 `python -m instantdrive build`。查看 `train.json` 中的 `updates_verified`、`pixel_sampling` 和 `input_cache` 确认更新次数、整图覆盖与缓存状态。`training_sec` 记录训练段，`wall_sec` 从命令初始化计到保存完成。重载校验和视频导出另计。60 秒是针对测试场景的目标，显卡功耗、桌面负载与场景复杂度都会影响实测时间。
 
 在 RTX 4060 Laptop 8 GB 实测中，默认 `laptop` 档从启动到保存用时 27.12 秒和 34.77 秒。快速预览可用 `--profile laptop --steps 8000`，两段用时 19.17 秒和 24.53 秒。`compact` 档用时 14.47 秒和 18.52 秒，整卡显存峰值低于 3,500 MiB。时间不含首次编译、保存后的校验和视频导出。详见[同尺寸画质与速度对照](docs/benchmarks.md#faster-previews-on-the-rtx-4060-laptop-gpu)。
 

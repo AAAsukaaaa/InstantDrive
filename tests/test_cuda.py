@@ -83,6 +83,137 @@ def make_fixture(root):
     os.environ.get("INSTANTDRIVE_TEST_CUDA") == "1", "Set INSTANTDRIVE_TEST_CUDA=1 for the full CUDA test"
 )
 class GPUIntegration(unittest.TestCase):
+    def test_repeat_fit_from_inputs(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp) / "007"
+            out = Path(tmp) / "runs"
+            cache = Path(tmp) / "decoded"
+            make_fixture(root)
+            cli = [
+                sys.executable,
+                "-m",
+                "instantdrive",
+                "train",
+                "--data",
+                str(root),
+                "--input-cache",
+                str(cache),
+                "--profile",
+                "compact",
+                "--steps",
+                "1600",
+            ]
+            for mode in ("created", "hit"):
+                folder = out / mode
+                subprocess.run([*cli, "--output", str(folder)], check=True)
+                report = json.loads((folder / "train.json").read_text())
+                self.assertEqual(report["input_cache"], mode)
+                self.assertEqual(report["updates_verified"], 1600)
+
+            def read_scene(name):
+                meta = json.loads((out / name / "scene.json").read_text())
+                return {
+                    k: v for k, v in meta.items() if k not in ("preparation_seconds", "seed_selection_sec")
+                }
+
+            self.assertEqual(read_scene("created"), read_scene("hit"))
+            self.assertEqual(len(list(cache.iterdir())), 1)
+
+    def test_projection_and_depth_order(self):
+        from instantdrive.build import load
+
+        project = load().project_cloud
+        # Two near points share a pixel. Keep both within 15 cm of the nearest,
+        # reject the occluded point, right boundary and rear half-space.
+        xyz = np.array([[0, 0, 2], [0, 0, 1.1], [0, 0, 1], [1, 1, 1], [2, 0, 1], [1, 0, -1]], np.float32)
+        rgb = np.zeros_like(xyz, dtype=np.uint8)
+        visible = np.zeros(len(xyz), bool)
+        bits = np.zeros(len(xyz), np.uint8)
+        image = np.arange(12, dtype=np.uint8).reshape(2, 2, 3)
+        sky = np.array([[1, 0], [0, 2]], np.uint8)
+        depth = project(xyz, image, sky, rgb, visible, bits)
+        np.testing.assert_equal(depth, [[1, 0], [0, 1]])
+        np.testing.assert_equal(visible, [False, True, True, True, False, False])
+        np.testing.assert_equal(rgb[visible], [image[0, 0], image[0, 0], image[1, 1]])
+        np.testing.assert_equal(bits, [0, 1, 1, 2, 0, 0])
+        project(xyz, image + 7, sky * 4, rgb, visible, bits)
+        np.testing.assert_equal(bits, [0, 5, 5, 10, 0, 0])
+        np.testing.assert_equal(rgb[3], image[1, 1] + 7)
+        with self.assertRaises(ValueError):
+            project(xyz, image, sky, rgb[:2], visible, bits)
+
+    def test_mask_round_trip(self):
+        from instantdrive.build import load
+
+        pack = load().pack_masks
+        rng = np.random.default_rng(201)
+        cameras = [np.zeros((5, 9, 67), np.uint8) for _ in range(3)] + [
+            np.ones((5, 7, 67), np.uint8) for _ in range(2)
+        ]
+        for i, cam in enumerate(cameras):
+            cam[0, :, :] = i
+            cam[-1, :, :] = rng.integers(0, 8, size=cam.shape[1:], dtype=np.uint8)
+            cam[1, 3, 12:24] = 7
+            cam[1, -1, -1] = 5
+        maximum = 67 * 10
+        encoded = pack(cameras, maximum)
+        blocks = (maximum + 63) // 64
+        table = encoded[: blocks * 25 * 4].view(np.int32)
+        for j, cam in enumerate(cameras):
+            for t, image in enumerate(cam):
+                row = table[(5 * t + j) * blocks : (5 * t + j + 1) * blocks]
+                values = []
+                for code in row:
+                    if code < 0:
+                        values.extend([int(code) & 7] * 64)
+                    else:
+                        data = encoded[code : code + 32]
+                        values.extend(np.stack([data & 7, data >> 4], axis=1).ravel().tolist())
+                np.testing.assert_equal(values[: image.size], image.ravel())
+        with self.assertRaises(ValueError):
+            pack(cameras, 9)
+        cameras[0][0, 0, 0] = 8
+        with self.assertRaises(ValueError):
+            pack(cameras, maximum)
+
+    def test_native_full_training(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp) / "007"
+            out = Path(tmp) / "model"
+            make_fixture(root)
+            cli = [sys.executable, "-m", "instantdrive"]
+            subprocess.run(
+                [
+                    *cli,
+                    "train",
+                    "--data",
+                    str(root),
+                    "--output",
+                    str(out),
+                    "--profile",
+                    "fast960",
+                    "--steps",
+                    "2100",
+                    "--verify",
+                ],
+                check=True,
+            )
+            subprocess.run([*cli, "verify", str(out)], check=True)
+            report = json.loads((out / "train.json").read_text())
+            stats = report["pixel_sampling"]
+            self.assertEqual(report["distinct_views"], 40)
+            self.assertEqual(report["updates_verified"], 2100)
+            self.assertEqual(report["training_width"], 960)
+            self.assertEqual(report["finite_faults"], 0)
+            self.assertEqual(stats["warmup_views"], 0)
+            self.assertEqual(stats["views_with_all_native_pixels"], 40)
+            self.assertGreater(stats["min_visits_per_native_pixel"], 0)
+            self.assertEqual(
+                stats["full_views"],
+                report["total_samples"],
+            )
+            self.assertTrue(json.loads((out / "verify.json").read_text())["passed"])
+
     def test_fit_reload_render(self):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp) / "007"

@@ -1,4 +1,4 @@
-// Modified by InstantDrive. Read RGB planes directly from shared RGBA training targets.
+// Modified by InstantDrive. Read RGB planes directly from shared planar RGB training targets.
 #include <cuda_runtime_api.h>
 #include "common/cuda.cuh"
 #include "common/math.cuh"
@@ -207,7 +207,7 @@ __global__ void __launch_bounds__(kBaseThreads) computeStructureTensorCUDA(
 	const int b = (int)blockIdx.z, plane = H * W;
 	const int tx = (int)threadIdx.x, ty = (int)threadIdx.y;
 	const int tid = ty * kBaseTileW + tx;
-	const uint8_t* source = image + image_indices[b] * 4 * plane;
+	const uint8_t* source = image + image_indices[b] * 3 * plane;
 
 	for (int pos = tid; pos < 3 * input_size; pos += kBaseThreads)
 	{
@@ -550,7 +550,7 @@ __global__ void __launch_bounds__(kMultiscaleThreads) multiscaleAccumulateCUDA(c
 	const float i_sxy = bilinearSample(a.tensor[0].values, scale0_st_base + scale0_st_plane, a.tensor[0].width, i_tap);
 	const float i_syy = bilinearSample(a.tensor[0].values, scale0_st_base + 2 * scale0_st_plane,
 		a.tensor[0].width, i_tap);
-	const float scale0_band = bandResponseAt(a.image + a.image_indices[b] * 4 * pixels, a.smooth + b * 3 * pixels, p, 3,
+	const float scale0_band = bandResponseAt(a.image + a.image_indices[b] * 3 * pixels, a.smooth + b * 3 * pixels, p, 3,
 		pixels);
 	auto sum = weightedTensor(i_sxx, i_sxy, i_syy, scale0_band, a.wavelength_sq_inv[0]);
 	addLevel(sum, a.band[0], a.tensor[1], b, x, y, a.wavelength_sq_inv[1]);

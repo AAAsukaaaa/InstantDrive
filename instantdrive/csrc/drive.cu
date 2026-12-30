@@ -163,7 +163,15 @@ __global__ void shade(int W,int H,Cameras cameras,const unsigned* states,
             image[pix+plane]=__float2half_rn(color.y+a[4]*color.x+a[5]*color.y+a[6]*color.z+a[7]);
             image[pix+2*plane]=__float2half_rn(color.z+a[8]*color.x+a[9]*color.y+a[10]*color.z+a[11]);
         } else {
-            int bits=ds.bits[uid*ds.maxPixels+int(py)*int(k[4])+int(px)];
+            const int pos=int(py)*int(k[4])+int(px);
+            const int header=uid*((ds.maxPixels+63)>>6)+(pos>>6);
+            const int code=reinterpret_cast<const int*>(ds.bits)[header];
+            int bits=code&7;
+            if(code>=0) {
+                if(code<=ds.maskBytes-32)
+                    bits=(ds.bits[code+((pos&63)>>1)] >> ((pos&1)*4)) & 7;
+                else badGradient();
+            }
             float weight=(bits&4) ? ds.humanWeight : (bits&2) ? ds.dynamic : 1.f;
             grad={weight*__half2float(image[pix]),weight*__half2float(image[pix+plane]),
                   weight*__half2float(image[pix+2*plane])};
@@ -224,7 +232,9 @@ __global__ void lidarGrad(int P,int W,int H,Cameras cameras,const unsigned* stat
     bool matte=r>=nd;
     int offset=matte ? lidar : 0;
     int nr=matte ? nm : nd, count=matte ? masks : lidar;
-    int2 hit=ds.rays[uid*ds.stride+offset+((ds.counter[uid+8]*nr+r-(matte ? nd : 0))%count)];
+    int start=ds.rays[uid].x;
+    if(start<0 || start>ds.stride-lidar-masks) return;
+    int2 hit=ds.rays[start+offset+((ds.counter[uid+8]*nr+r-(matte ? nd : 0))%count)];
     int x=hit.x%W, y=hit.x/W;
     float target=__int_as_float(hit.y);
     int tile=(b*((H+7)/8)+y/8)*((W+15)/16)+x/16;
