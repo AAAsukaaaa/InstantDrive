@@ -26,6 +26,13 @@ python -m unittest discover -s tests -v
 
 首次构建会编译扩展，之后根据源码、Python、PyTorch 和显卡架构复用已有结果。缓存目录默认是 `~/.cache/instantdrive`，可用 `INSTANTDRIVE_BUILD_DIR` 指定。编译内存不足时将 `MAX_JOBS` 设为 2。更换工具链后可运行 `python -m instantdrive build --rebuild`。
 
+如需在没有数据集的机器上检查 CUDA 全流程，可运行以下测试。它会在临时目录生成包含车辆、行人和骑行者的 8 帧五路样例，完成 1,600 次更新并验证独立重载和 PNG 导出。
+
+```powershell
+$env:INSTANTDRIVE_TEST_CUDA = '1'
+python -m unittest discover -s tests -v
+```
+
 ## 使用自己的数据
 
 使用已获授权的 Waymo 数据，目录遵循 [DriveStudio 的五相机预处理格式](https://github.com/ziyc/drivestudio/blob/main/docs/Waymo.md)。本仓库从预处理结果开始，原始 TFRecord 转换需要单独完成。

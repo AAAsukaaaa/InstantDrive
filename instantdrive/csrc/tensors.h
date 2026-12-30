@@ -1,3 +1,4 @@
+// Modified by InstantDrive for explicit portable template declarations.
 #pragma once
 #include <ATen/core/Tensor.h>
 #include <array>
@@ -14,12 +15,10 @@ constexpr at::ScalarType renderImageDtype(FORWARD::Variant variant)
 struct Camera;
 struct ForwardScratch;
 
-using RenderForward = at::Tensor(const at::Tensor& background, const GaussianParameters& parameters,
-	const Camera& camera, int degree, float compact_box_mult,
-	ForwardScratch& scratch, const at::Tensor& out, float depth_scale);
-
 template <FORWARD::Variant VARIANT>
-RenderForward renderForward;
+at::Tensor renderForward(const at::Tensor& background, const GaussianParameters& parameters,
+    const Camera& camera, int degree, float compact_box_mult,
+    ForwardScratch& scratch, const at::Tensor& out, float depth_scale);
 }
 
 void ReserveStateBufferCUDA(at::Tensor& buffer, const int64_t n, const char* field);

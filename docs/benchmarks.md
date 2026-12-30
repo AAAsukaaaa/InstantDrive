@@ -15,6 +15,19 @@ Both used `quality`, seed 0, five cameras and a 960-pixel training width. Scene 
 
 `train.json` also reported peak PyTorch reservations of 7,756 MiB for 000 and 6,372 MiB for 066. CUDA driver buffers are separate. The high-capacity server configuration is not an 8 GB preset.
 
+## Windows laptop
+
+The Windows test was run natively on Windows 11 x64 with an RTX 4060 Laptop GPU (8,188 MiB reported by NVIDIA), a Core i7-12650H, 32 GB RAM, driver 621.47, MSVC 14.38, Python 3.11, PyTorch 2.7.0+cu128 and CUDA 12.8.1. A clean extension build took 70.49 s and is reused across runs. Training was run below normal CPU priority. The processor decoded eight input frames concurrently.
+
+| Scene | Updates | CUDA training | Start to model | Board peak used | Minimum board free | RGB PSNR | Dynamic PSNR |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| 000 | 16,000 | 16.52 s | 27.12 s | 5,297 MiB | 2,660 MiB | 29.56 dB | 27.91 dB |
+| 066 | 16,000 | 22.53 s | 34.77 s | 4,829 MiB | 3,128 MiB | 33.05 dB | 24.53 dB |
+
+The `auto` selector picked `laptop` with a 640-pixel training width. All 990 and 995 views were sampled. No body template was used. Scene 066 retained 45 vehicles and 25 deformable tracks, including all 22 retained pedestrians. Both models reloaded with zero error on 15 checks each. All five exported videos per scene decoded with the expected frame count.
+
+The memory columns are sampled whole-board readings from `nvidia-smi` every 250 ms. They include a 1,465 MiB baseline from the desktop and other applications. GPU load reached 100% and temperature reached 66 °C and 71 °C respectively. The figures describe these runs and do not guarantee desktop responsiveness under other concurrent workloads. The two hardware tables also use different training resolutions and motion settings. Comparing their times as a hardware speed ratio would be misleading.
+
 ## Measurement protocol
 
 - `training_sec` measures the synchronized update loop including densification and finalization. `wall_sec` starts at the CLI entry point, before data and model imports, and stops after the checkpoint is written. It includes scene reading, calibration, projection, seeding, initialization, training and export. The prepared inputs may be in the OS file cache. Preprocessing raw Waymo records, first-time extension compilation, post-save comparisons, video encoding and metric evaluation are outside the reported reconstruction interval.

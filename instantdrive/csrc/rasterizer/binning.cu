@@ -624,7 +624,7 @@ void CudaRasterizer::loadTrainingKernels(int B, const LoadScratch& scratch)
 	dispatchBatch<1>(B, [](auto b) {
 		constexpr int batch = decltype(b)::value;
 		constexpr int slots = tile_schedule::slotsFor<batch>();
-		loadKernels(kLoad, duplicateWithKeys<(batch > 1)>, tile_schedule::histogramCUDA<slots>,
+		loadKernels("rasterizer kernel load", duplicateWithKeys<(batch > 1)>, tile_schedule::histogramCUDA<slots>,
 			tile_schedule::scatterCUDA<slots>);
 	});
 	radix_sort::loadRecordKernels();

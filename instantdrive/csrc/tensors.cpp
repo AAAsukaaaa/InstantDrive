@@ -442,6 +442,10 @@ at::Tensor renderForward(const at::Tensor& background, const GaussianParameters&
 	return color_buffer;
 }
 
-template RenderForward renderForward<FORWARD::Variant::kRender>;
-template RenderForward renderForward<FORWARD::Variant::kRenderFP16>;
+template at::Tensor renderForward<FORWARD::Variant::kRender>(const at::Tensor& background, const GaussianParameters& parameters,
+    const Camera& camera, int degree, float compact_box_mult,
+    ForwardScratch& scratch, const at::Tensor& out, float depth_scale);
+template at::Tensor renderForward<FORWARD::Variant::kRenderFP16>(const at::Tensor& background, const GaussianParameters& parameters,
+    const Camera& camera, int degree, float compact_box_mult,
+    ForwardScratch& scratch, const at::Tensor& out, float depth_scale);
 }

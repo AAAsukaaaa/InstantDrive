@@ -19,6 +19,7 @@ def _environment():
     entries = [str(Path(sys.executable).parent), str(Path(sysconfig.get_path("scripts")))]
     if os.name == "nt":
         # Setuptools can query Visual Studio even outside a developer shell.
+        os.environ.setdefault("VSLANG", "1033")
         if not os.environ.get("VCToolsInstallDir"):
             import setuptools  # noqa: F401
             from setuptools._distutils._msvccompiler import _get_vc_env
@@ -83,7 +84,7 @@ def load(verbose=False, rebuild=False):
         for base in {sysconfig.get_path("purelib"), sysconfig.get_path("platlib")}:
             includes.extend(str(p) for p in sorted(Path(base).glob("nvidia/*/include")))
         flags = (
-            ["/O2", "/EHsc", "/DNOMINMAX", "/bigobj"]
+            ["/O2", "/EHsc", "/DNOMINMAX", "/bigobj", "/std:c++20", "/utf-8"]
             if os.name == "nt"
             else ["-O3", "-g0", "-ffp-contract=off"]
         )
@@ -93,7 +94,7 @@ def load(verbose=False, rebuild=False):
             "-D__CUDA_NO_BFLOAT16_CONVERSIONS__",
             "-D__CUDA_NO_HALF2_OPERATORS__",
         ]
-        cuda_flags = ["-O3", "--std=c++17"]
+        cuda_flags = ["-O3"]
         if os.name == "nt":
             cuda_flags += ["-DNOMINMAX", "-Xcompiler", "/bigobj"]
         files = [str(p) for p in sources if p.suffix in (".cu", ".cpp")]

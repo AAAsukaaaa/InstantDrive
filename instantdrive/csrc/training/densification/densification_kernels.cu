@@ -75,10 +75,10 @@ __global__ void __launch_bounds__(kDensityThreads) structureDensifySelectCUDA(
 	const bool high_ratio_and_grad = (high_ratio > a.split_ratio_threshold) && ratio_grad_high;
 	const float* raw = a.scaling_raw + idx * 3;
 	const float max_scale = expApprox(fmaxf(raw[0], fmaxf(raw[1], raw[2])));
-	const bool small = max_scale <= a.dense_extent_threshold;
+	const bool below_extent = max_scale <= a.dense_extent_threshold;
 	const bool large = max_scale > a.dense_extent_threshold;
 	const bool important = accum_view_count > a.importance_score_threshold;
-	const bool clone = important && small && (high_ratio_and_grad || clone_grad_high);
+	const bool clone = important && below_extent && (high_ratio_and_grad || clone_grad_high);
 	const bool split = important && large && (high_ratio_and_grad || abs_high);
 	a.final_clone_mask[idx] = clone;
 	a.split_candidates[idx] = split;

@@ -30,6 +30,15 @@ python -m unittest discover -s tests -v
 
 Set `CUDA_HOME` to the toolkit root when multiple versions are installed. On Windows, also set `CUDA_PATH` to the same directory and put its `bin` directory first on `PATH`. Point `CC` and `CXX` to your host compilers on Linux if necessary. Use `MAX_JOBS=2` to reduce build memory. Build artifacts go to `~/.cache/instantdrive` or `INSTANTDRIVE_BUILD_DIR`. The first training or rendering command builds the extension automatically if needed. Rebuild explicitly with `python -m instantdrive build --rebuild` after a toolchain change.
 
+### GPU smoke test without Waymo data
+
+Set `INSTANTDRIVE_TEST_CUDA=1` in your shell and run the tests again. The optional test builds a small synthetic five-camera sequence in a temporary directory, fits 1,600 updates, checks all 40 input views, reloads the checkpoint and verifies PNG rendering. It needs neither a download nor a body template.
+
+```powershell
+$env:INSTANTDRIVE_TEST_CUDA = "1"
+python -m unittest discover -s tests -v
+```
+
 ## Reconstruct a scene
 
 Pass the dataset root and a numeric scene ID, or supply the scene folder directly. Choose a fresh output directory per run.
