@@ -71,6 +71,8 @@ python -m instantdrive render outputs\000 --camera 0 --frames 0 50 100 --images 
 
 ### Full-width training on 8 GB cards
 
+On the RTX 4060 Laptop GPU, `fast960` took 57.82 s on scene 000 and 57.62 s on scene 066 from CLI startup through saving, with input caching off. Peak sampled board usage was 5,618 and 4,740 MiB. RGB PSNR was 1.07 and 0.93 dB below the server runs on the same output grid. The slower `quality8` preset narrowed those gaps to 0.27 and 0.19 dB. See [960-pixel results](docs/benchmarks.md#960-pixels-on-the-rtx-4060-laptop-gpu) for the full comparison.
+
 Choose `--profile fast960` for full images on all 41,400 updates. All five cameras and all timestamps remain in the training set. On the reference Waymo scenes the forward cameras use 960 × 640 and the side cameras use 960 × 443. The two point limits in the table are chosen before fitting from the actor load and free memory. The `open` variant has at most eight tracks, fewer than 32,000 actor points and at least 5,300 MiB free. The `busy` variant reserves more time for motion and uses less memory. The selected budget and optimizer appear in `settings.json`.
 
 ```powershell

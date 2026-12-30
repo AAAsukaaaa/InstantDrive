@@ -49,6 +49,38 @@ python -m instantdrive verify outputs/quick_066
 python -m instantdrive render outputs/quick_066 --width 640 --camera 0 1 2 3 4 --evaluate /data/waymo_processed --no-video --output outputs/quick_066/views_640
 ```
 
+### 960 pixels on the RTX 4060 Laptop GPU
+
+Both 8 GB presets ran on the same laptop described above with 12 input workers, seed 0 and a fresh model for each run. Compiling the new extension from scratch took 70.50 s. All measurements below exclude compilation. The first timed fits used the original processed files with the optional input cache disabled. Files may have been in the operating system's cache. Desktop use at the start of these runs was 1,161 MiB.
+
+| Scene | Preset | Views sampled | Updates | Training | Start to model | Board peak used | Minimum board free | Final points |
+| --- | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| 000 | `fast960` | 43,729 | 41,400 | 47.86 s | 57.82 s | 5,618 MiB | 2,339 MiB | 897,750 |
+| 066 | `fast960` | 42,449 | 41,400 | 46.30 s | 57.62 s | 4,740 MiB | 3,217 MiB | 472,826 |
+| 000 | `quality8` | 52,299 | 41,400 | 84.68 s | 94.97 s | 6,460 MiB | 1,497 MiB | 1,686,726 |
+| 066 | `quality8` | 52,299 | 41,400 | 117.40 s | 129.34 s | 6,196 MiB | 1,761 MiB | 1,294,124 |
+
+`fast960` trained at full width on every update. The camera schedule visited every input image at least 34 times on 000 and 33 times on 066. It reduced the number of updates using pairs of images, limited the static point budget and varied vehicle budgets with LiDAR coverage. Scene 000 used the `open` budget and 066 used `busy`. The server and `quality8` used a 649-update half-resolution warmup and 10,899 two-image updates. Model reload checks for all four laptop runs had zero maximum absolute error on the 15 reference renders.
+
+Separate `fast960` repeats with `--input-cache` took 59.01 s and 58.97 s to create the input packs and finish fitting 000 and 066. Subsequent fits took 52.91 s and 51.60 s with the cache populated. The two packs occupied about 4.63 GiB combined. These measurements describe the two scenes and this laptop's power, thermal and desktop load conditions.
+
+#### Scores at a common output width
+
+Each model was rendered at 960 × 640 for cameras 0–2 and 960 × 443 for cameras 3–4. One set of calibrated targets and masks was used for each scene, including the original 640-pixel laptop checkpoint. The two server models reproduced their original RGB and dynamic PSNR scores to four decimal places on the same grid. SSIM-Y used a normalized grayscale image, an 11 × 11 Gaussian window with sigma 1.5 and a five-pixel crop on each edge.
+
+| Scene | Training preset | RGB PSNR | Dynamic PSNR | Human mask PSNR | SSIM-Y |
+| --- | --- | ---: | ---: | ---: | ---: |
+| 000 | Server `quality` | 31.60 | 29.24 | — | 0.9340 |
+| 000 | `fast960` | 30.53 | 28.71 | — | 0.9102 |
+| 000 | `quality8` | 31.33 | 28.99 | — | 0.9269 |
+| 000 | Earlier `laptop` | 29.10 | 26.79 | — | 0.8887 |
+| 066 | Server `quality` | 34.55 | 26.28 | 23.40 | 0.9824 |
+| 066 | `fast960` | 33.62 | 25.65 | 22.49 | 0.9758 |
+| 066 | `quality8` | 34.36 | 26.21 | 22.94 | 0.9819 |
+| 066 | Earlier `laptop` | 29.70 | 23.53 | 21.41 | 0.9406 |
+
+PSNR values are in dB. All 990 and 995 images, respectively, were training views. Scene 000 has only 47,011 annotated dynamic pixels and no human mask pixels. Scene 066 has 24,345,739 dynamic pixels, with 1,130,031 human mask pixels. The server used a body prior for six people, while all 25 non-rigid tracks on the laptop used deformation fields. The scores measure these complete configurations, including their motion models and point limits.
+
 ## Measurement protocol
 
 - `training_sec` measures the synchronized update loop including densification and finalization. `wall_sec` starts at the CLI entry point, before data and model imports, and stops after the checkpoint is written. It includes scene reading, calibration, projection, seeding, initialization, training and export. The prepared inputs may be in the OS file cache. Preprocessing raw Waymo records, first-time extension compilation, post-save comparisons, video encoding and metric evaluation are outside the reported reconstruction interval.

@@ -86,6 +86,8 @@ python -m instantdrive render outputs\066 --camera 0 1 2 3 4 --evaluate $Data --
 
 ### 全画幅 960 像素训练
 
+在 RTX 4060 Laptop 8 GB 实测中，关闭输入缓存的 `fast960` 在 000 和 066 上从启动到保存分别用时 57.82 秒和 57.62 秒，整卡显存峰值为 5,618 MiB 和 4,740 MiB。两场景的原视角整图 PSNR 比服务器低 1.07 和 0.93 dB。高画质档将差距缩小到 0.27 和 0.19 dB。详见[统一 960 像素评估结果](docs/benchmarks.md#960-pixels-on-the-rtx-4060-laptop-gpu)。
+
 在 8 GB 显卡上推荐显式指定 `fast960`。41,400 次更新全部使用 960 像素宽的整图，覆盖完整时序和五路相机。Waymo 前三路尺寸为 960 × 640，左右侧相机为 960 × 443。以下命令保留原来的数据目录，并将新结果写入独立文件夹。
 
 ```powershell
