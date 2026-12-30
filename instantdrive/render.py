@@ -8,7 +8,7 @@ import cv2
 import numpy as np
 
 from .checkpoint import Renderer, write_json
-from .waymo import mask_folder, read_pixels, resolve_scene
+from .waymo import mask_folder, read_pixels
 
 
 def verify(path):
@@ -89,11 +89,11 @@ def render(args):
     if args.no_video and not (args.images or args.evaluate):
         raise ValueError("Request images, video or evaluation")
     cv2.setNumThreads(1)
-    model = Renderer(args.model, args.width, args.offset)
+    model = Renderer(args.model, args.width, args.offset, evaluate=args.evaluate)
     frames = list(dict.fromkeys(args.frames)) if args.frames else list(range(model.frames))
     if min(frames) < 0 or max(frames) >= model.frames:
         raise ValueError(f"Valid frames are 0..{model.frames - 1}")
-    root = resolve_scene(args.evaluate, model.info["scene"]) if args.evaluate else None
+    root = model.reference_root
     out = args.output.resolve()
     if root and out.is_relative_to(root):
         raise ValueError("Save renders outside the evaluation scene")

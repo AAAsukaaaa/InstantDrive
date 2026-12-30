@@ -10,6 +10,7 @@ from types import SimpleNamespace
 import numpy as np
 from PIL import Image
 
+from instantdrive.checkpoint import output_shapes
 from instantdrive.profiles import PROFILES, choose_profile
 from instantdrive.waymo import actors, calibration, mask_folder, project_frame, resolve_scene
 
@@ -62,11 +63,26 @@ class Inputs(unittest.TestCase):
         (self.path / "fine_dynamic_masks" / "all").mkdir(parents=True)
         self.assertEqual(mask_folder(self.path).name, "fine_dynamic_masks")
 
+    def test_shared_evaluation_grid(self):
+        # Rounding 886 / 4 to 222 and scaling back to 640 would give 296.
+        Image.new("RGB", (1920, 886)).save(self.path / "images" / "000_3.jpg")
+        legacy = {"width": 480, "height": 222, "id": 3}
+        camera = dict(legacy, source_wh=[1920, 886])
+        self.assertEqual(output_shapes([camera]), [(480, 222)])
+        self.assertEqual(output_shapes([camera], 640), [(640, 295)])
+        self.assertEqual(output_shapes([legacy], 640, self.path), [(640, 295)])
+        self.assertEqual(output_shapes([legacy], 640), [(640, 296)])
+        with self.assertRaises(ValueError):
+            output_shapes([camera], 641)
+        with self.assertRaises(ValueError):
+            output_shapes([dict(camera, source_wh=[0, 886])], 640)
+
     def test_actual_side_height_and_coordinates(self):
         Image.new("RGB", (1920, 886)).save(self.path / "images" / "000_3.jpg")
         np.savetxt(self.path / "extrinsics" / "3.txt", np.eye(4))
         np.savetxt(self.path / "intrinsics" / "3.txt", [1200, 1200, 960, 443, 0, 0, 0, 0, 0])
-        wh, k, _, transform = calibration(self.path, 3, 0.5)
+        wh, k, _, transform, wh0 = calibration(self.path, 3, 0.5)
+        self.assertEqual(wh0, (1920, 886))
         self.assertEqual(wh, (960, 443))
         np.testing.assert_allclose(k[:2, 2], [480, 221.5])
         np.testing.assert_allclose(transform[:3, 2], [1, 0, 0])

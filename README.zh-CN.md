@@ -82,6 +82,8 @@ python -m instantdrive render outputs\066 --camera 0 1 2 3 4 --evaluate $Data --
 
 `auto` 按启动时可用显存选择配置。可用 13 GiB 以上优先使用 `quality`，可用 5,000 MiB 以上使用 `laptop`，可用 3,100 MiB 以上使用 `compact`。这是根据约 200 帧场景估算的容量，桌面使用和其他 GPU 任务也会影响实际余量。三档都使用完整时间序列和五个相机。想为其他应用多留显存，可指定 `--profile compact`。建议配备 32 GB 系统内存。
 
+在 RTX 4060 Laptop 8 GB 实测中，默认 `laptop` 档从启动到保存用时 27.12 秒和 34.77 秒。快速预览可用 `--profile laptop --steps 8000`，两段用时 19.17 秒和 24.53 秒。`compact` 档用时 14.47 秒和 18.52 秒，整卡显存峰值低于 3,500 MiB。时间不含首次编译、保存后的校验和视频导出。详见[同尺寸画质与速度对照](docs/benchmarks.md#faster-previews-on-the-rtx-4060-laptop-gpu)。
+
 - `--workers` 调整 CPU 解码并发数。`--steps` 可覆盖步数，下限 1,600。`--decode pil` 可改用 Pillow 缩放 RGB 图像。`--seed` 设置采样种子，GPU 并行计算仍可能产生细小差异。
 - 默认行人和骑行者使用可学习的时变形变。有合法授权的中性人体模板以及对应的 `humanpose/smpl.pkl` 时，可附加 `--smpl-model /secure/SMPL_NEUTRAL.pkl` 启用 24 关节模型。只有显式指定模板才会读取人体 pickle 文件。请仅使用可信来源的文件。
 - `--verify` 在保存后渲染首、中、尾三帧的五路图像。`verify` 用新进程加载检查点并对照这 15 个视图。`train.json` 记录实际更新数、覆盖率、耗时和显存，`scene.json` 记录参与和未参与建模的目标，`settings.json` 记录配置。`model.pt` 用于渲染，不含续训所需的优化器状态。

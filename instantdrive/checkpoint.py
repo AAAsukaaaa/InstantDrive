@@ -134,23 +134,49 @@ def validate(state):
             raise ValueError("Invalid camera dimensions")
 
 
+def output_shapes(cameras, width=None, reference=None):
+    """Round once from sensor dimensions, even when the training height was rounded."""
+    if width is None:
+        return [(k["width"], k["height"]) for k in cameras]
+    if not (64 <= width <= 3840 and width % 2 == 0):
+        raise ValueError("Output width must be even, between 64 and 3840")
+    shapes = []
+    for k in cameras:
+        source = k.get("source_wh")
+        # Early v1 checkpoints lack sensor dimensions. Recover them from the
+        # reference image when comparing across resolutions.
+        if source is None and reference is not None:
+            from PIL import Image
+
+            with Image.open(reference / "images" / f"000_{k['id']}.jpg") as img:
+                source = img.size
+        w, h = source if source is not None else (k["width"], k["height"])
+        if not all(type(x) is int and x > 0 for x in (w, h)):
+            raise ValueError("Invalid source dimensions")
+        height = round(h * width / w)
+        if not 0 < height <= 4096:
+            raise ValueError("Invalid output height")
+        shapes.append((width, height))
+    return shapes
+
+
 class Renderer:
     """The CUDA backend binds one scene per process. Keep its buffers alive."""
 
-    def __init__(self, path, width=None, offset=0.0):
+    def __init__(self, path, width=None, offset=0.0, *, evaluate=None):
         from .engine import GaussianParameters, backend, prepare_render_state
 
         state = torch.load(Path(path), map_location="cpu", weights_only=True)
         validate(state)
         self.info = state
         cpu = state.pop("tensors")
-        if width is not None and not (64 <= width <= 3840 and width % 2 == 0):
-            raise ValueError("Output width must be even, between 64 and 3840")
+        self.reference_root = None
+        if evaluate is not None:
+            from .waymo import resolve_scene
+
+            self.reference_root = resolve_scene(evaluate, state["scene"])
         self.frames = m = state["frames"]
-        self.shapes = [
-            (width or k["width"], round(k["height"] * (width or k["width"]) / k["width"]))
-            for k in state["cameras"]
-        ]
+        self.shapes = output_shapes(state["cameras"], width, self.reference_root)
         t = {k: value.cuda() for k, value in cpu.items()}
         self.params = GaussianParameters(
             *(t[k] for k in ("xyz", "opacity", "scaling", "rotation", "dc")), t["sh_rest"][: len(t["xyz"])]

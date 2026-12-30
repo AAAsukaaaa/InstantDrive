@@ -78,7 +78,7 @@ def calibration(path, index, scale):
     )
     d = np.asarray(intrinsics[4:9], np.float32)
     extrinsics = np.loadtxt(path / "extrinsics" / f"{index}.txt").reshape(4, 4) @ OPENCV_TO_WAYMO
-    return (w, h), k, d, extrinsics
+    return (w, h), k, d, extrinsics, (width, height)
 
 
 class CameraBuffers:
@@ -86,7 +86,7 @@ class CameraBuffers:
         self.root, self.cam_id, self.decode_mode = path, index, decode
         self.people = people
         self.masks = mask_folder(path)
-        self.size_wh, self.k, self.d, ext = calibration(path, index, scale)
+        self.size_wh, self.k, self.d, ext, self.source_wh = calibration(path, index, scale)
         self.WIDTH, self.HEIGHT = self.size_wh
         self.cam_to_worlds = torch.from_numpy((ego @ ext).astype(np.float32))
         self.maps = cv2.initUndistortRectifyMap(self.k, self.d, None, self.k, self.size_wh, cv2.CV_16SC2)
@@ -314,6 +314,7 @@ def prepare(a):
             "id": j,
             "height": c.HEIGHT,
             "width": c.WIDTH,
+            "source_wh": list(c.source_wh),
             "K": c.k.tolist(),
             "distortion": c.d.tolist(),
             "images": frames,

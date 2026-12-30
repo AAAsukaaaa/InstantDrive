@@ -28,6 +28,27 @@ The `auto` selector picked `laptop` with a 640-pixel training width. All 990 and
 
 The memory columns are sampled whole-board readings from `nvidia-smi` every 250 ms. They include a 1,465 MiB baseline from the desktop and other applications. GPU load reached 100% and temperature reached 66 °C and 71 °C respectively. The figures describe these runs and do not guarantee desktop responsiveness under other concurrent workloads. The two hardware tables also use different training resolutions and motion settings. Comparing their times as a hardware speed ratio would be misleading.
 
+### Faster previews on the RTX 4060 Laptop GPU
+
+For a short turnaround use `--profile laptop --steps 8000`. For the lowest peak memory use `--profile compact`. Both options still read the complete five-camera sequence. Here all four runs were evaluated on the same image grid as the 16,000-step laptop runs above, including the 480-pixel models. The three front cameras render at 640 × 427 and the side cameras at 640 × 295. Rounding uses the original JPEG aspect ratio once.
+
+| Scene | Preset | Updates | CUDA training | Start to model | Board peak used | Minimum board free | RGB PSNR | Dynamic PSNR |
+| --- | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| 000 | laptop | 8,000 | 9.56 s | 19.17 s | 5,297 MiB | 2,660 MiB | 28.58 dB | 27.15 dB |
+| 066 | laptop | 8,000 | 13.22 s | 24.53 s | 4,829 MiB | 3,128 MiB | 32.15 dB | 23.68 dB |
+| 000 | compact | 10,000 | 5.72 s | 14.47 s | 3,433 MiB | 4,524 MiB | 27.39 dB | 26.59 dB |
+| 066 | compact | 10,000 | 8.20 s | 18.52 s | 3,473 MiB | 4,484 MiB | 29.11 dB | 22.42 dB |
+
+With 8,000 updates scene 066 took 10.24 s less and lost 0.90 dB of RGB PSNR. The compact model saved a further 6.01 s with a larger drop in fidelity. Keep the 16,000-update preset for the final pass when possible. All six laptop models passed the same 15-view reload check. Scores on the dynamic mask in 000 cover only 22,017 pixels across the entire sequence. Scene 066 has 11,130,013 dynamic pixels and is more useful for inspecting moving objects.
+
+To repeat the comparison, change the scene ID or replace `--profile laptop --steps 8000` with `--profile compact`. Use a fresh directory for each run.
+
+```sh
+python -m instantdrive train --data /data/waymo_processed --scene 066 --profile laptop --steps 8000 --output outputs/quick_066 --verify
+python -m instantdrive verify outputs/quick_066
+python -m instantdrive render outputs/quick_066 --width 640 --camera 0 1 2 3 4 --evaluate /data/waymo_processed --no-video --output outputs/quick_066/views_640
+```
+
 ## Measurement protocol
 
 - `training_sec` measures the synchronized update loop including densification and finalization. `wall_sec` starts at the CLI entry point, before data and model imports, and stops after the checkpoint is written. It includes scene reading, calibration, projection, seeding, initialization, training and export. The prepared inputs may be in the OS file cache. Preprocessing raw Waymo records, first-time extension compilation, post-save comparisons, video encoding and metric evaluation are outside the reported reconstruction interval.

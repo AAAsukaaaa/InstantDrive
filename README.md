@@ -69,6 +69,8 @@ python -m instantdrive render outputs\000 --camera 0 --frames 0 50 100 --images 
 
 Use `--steps` (at least 1,600) to change the update count, `--workers` to tune CPU decoding, `--seed` to set the initialization seed and `--decode pil` to request Pillow RGB resizing. The default uses reduced JPEG decoding. CUDA operations can produce small run-to-run differences.
 
+For a fast 640-pixel preview, use `--profile laptop --steps 8000`. On an 8 GB RTX 4060 Laptop GPU the two test scenes took 19.17 and 24.53 seconds from startup to the saved model. The default 16,000-step laptop preset took 27.12 and 34.77 seconds and retained more detail. See [measurements at matched resolution](docs/benchmarks.md#faster-previews-on-the-rtx-4060-laptop-gpu) for memory, accuracy and timing boundaries.
+
 ### Rendering and evaluation
 
 ```sh
