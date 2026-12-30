@@ -1,0 +1,47 @@
+[build-system]
+requires = ["setuptools>=75.8,<81", "wheel>=0.45"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "instantdrive"
+version = "0.1.0"
+description = "Joint CUDA reconstruction of five-camera driving scenes with dynamic 3D Gaussians"
+readme = "README.md"
+requires-python = ">=3.10,<3.13"
+license = {file = "LICENSE"}
+dependencies = [
+  "torch==2.7.0",
+  "numpy==1.26.4",
+  "scipy>=1.11.1,<1.14",
+  "opencv-python-headless==4.11.0.86",
+  "Pillow>=10,<14",
+  "joblib>=1.4,<2",
+  "cloudpickle>=3,<4",
+  "ninja>=1.11,<2",
+  "setuptools>=75.8,<81",
+  "packaging>=23",
+]
+
+[project.urls]
+Repository = "https://github.com/AAAsukaaaa/InstantDrive"
+Issues = "https://github.com/AAAsukaaaa/InstantDrive/issues"
+
+[project.scripts]
+instantdrive = "instantdrive.__main__:main"
+
+[tool.setuptools]
+license-files = ["LICENSE","NOTICE","licenses/DriveStudio.txt"]
+
+[tool.setuptools.packages.find]
+include = ["instantdrive", "instantdrive.engine"]
+namespaces = false
+
+[tool.setuptools.package-data]
+instantdrive = ["csrc/*.h", "csrc/*.cpp", "csrc/*.cu", "csrc/*.cuh", "csrc/**/*.cpp", "csrc/**/*.cu", "csrc/**/*.h", "csrc/**/*.cuh"]
+
+[tool.ruff]
+line-length = 108
+target-version = "py310"
+
+[tool.ruff.format]
+quote-style = "double"

@@ -1,0 +1,131 @@
+"""Small regression cases. No Waymo files, templates or GPU needed."""
+
+import gzip
+import json
+import tempfile
+import unittest
+from pathlib import Path
+from types import SimpleNamespace
+
+import numpy as np
+from PIL import Image
+
+from instantdrive.profiles import PROFILES, choose_profile
+from instantdrive.waymo import actors, calibration, mask_folder, project_frame, resolve_scene
+
+
+def track(kind, distance, timesteps=(0, 1)):
+    pose = np.tile(np.eye(4), (2, 1, 1))
+    pose[1, 0, 3] = distance
+    return {
+        "class_name": kind,
+        "frame_annotations": {
+            "frame_idx": timesteps,
+            "obj_to_world": pose.tolist(),
+            "box_size": [[2.0, 1.0, 1.0]] * 2,
+        },
+    }
+
+
+class Inputs(unittest.TestCase):
+    def setUp(self):
+        self.work = tempfile.TemporaryDirectory()
+        self.addCleanup(self.work.cleanup)
+        self.path = Path(self.work.name) / "066"
+        for sub in (
+            "images",
+            "lidar",
+            "sky_masks",
+            "dynamic_masks/all",
+            "intrinsics",
+            "extrinsics",
+            "ego_pose",
+            "instances",
+        ):
+            (self.path / sub).mkdir(parents=True)
+        self.write_tracks({})
+
+    def write_tracks(self, data):
+        (self.path / "instances" / "instances_info.json").write_text(json.dumps(data), encoding="utf-8")
+
+    def test_direct_scene_and_dataset_root(self):
+        self.assertEqual(resolve_scene(self.path), self.path.resolve())
+        self.assertEqual(resolve_scene(self.path.parent, "066"), self.path.resolve())
+        self.assertEqual(resolve_scene(self.path, "66"), self.path.resolve())
+        with self.assertRaises(ValueError):
+            resolve_scene(self.path.parent, "../066")
+        with self.assertRaises(FileNotFoundError):
+            resolve_scene(self.path.parent, "000")
+
+    def test_mask_priority(self):
+        self.assertEqual(mask_folder(self.path).name, "dynamic_masks")
+        (self.path / "fine_dynamic_masks" / "all").mkdir(parents=True)
+        self.assertEqual(mask_folder(self.path).name, "fine_dynamic_masks")
+
+    def test_actual_side_height_and_coordinates(self):
+        Image.new("RGB", (1920, 886)).save(self.path / "images" / "000_3.jpg")
+        np.savetxt(self.path / "extrinsics" / "3.txt", np.eye(4))
+        np.savetxt(self.path / "intrinsics" / "3.txt", [1200, 1200, 960, 443, 0, 0, 0, 0, 0])
+        wh, k, _, transform = calibration(self.path, 3, 0.5)
+        self.assertEqual(wh, (960, 443))
+        np.testing.assert_allclose(k[:2, 2], [480, 221.5])
+        np.testing.assert_allclose(transform[:3, 2], [1, 0, 0])
+
+    def test_track_gaps_and_nonrigid_fallback(self):
+        self.write_tracks(
+            {
+                "3": track("Vehicle", 2, (0, 2)),
+                "4": track("Vehicle", 1),
+                "6": track("Pedestrian", 0.6),
+                "8": track("Cyclist", 1),
+            }
+        )
+        nodes, _ = actors(self.path, 3, np.eye(4), None)
+        self.assertEqual(list(nodes), [3, 6, 8])
+        self.assertEqual(nodes[3]["node"], "RigidNodes")
+        self.assertEqual(nodes[6]["node"], "DeformableNodes")
+        self.assertEqual(nodes[8]["node"], "DeformableNodes")
+        np.testing.assert_array_equal(nodes[3]["valid"], [True, False, True])
+        self.write_tracks({"1": track("Vehicle", 2, (0, 0))})
+        with self.assertRaises(ValueError):
+            actors(self.path, 3, np.eye(4), None)
+
+    def test_compressed_lidar_and_nearest_surface(self):
+        import torch
+
+        pts = np.zeros((3, 14), np.float32)
+        pts[:, 3:6] = [[0, 0, 4], [0, 0, 1], [1, 1, 1]]
+        (self.path / "lidar" / "000.bin").write_bytes(pts.tobytes())
+        (self.path / "lidar" / "001.bin.gz").write_bytes(gzip.compress(pts.tobytes()))
+        c = SimpleNamespace(
+            k=np.eye(3, dtype=np.float32),
+            cam_to_worlds=torch.eye(4).repeat(2, 1, 1),
+            WIDTH=2,
+            HEIGHT=2,
+            depth=np.empty((2, 2, 2), np.float32),
+            rgb=np.ones((2, 2, 2, 3), np.uint8),
+            mask_bits=np.zeros((2, 2, 2), np.uint8),
+        )
+        c.mask_bits[:, 1, 1] = 1
+        for frame in (0, 1):
+            result = project_frame(self.path, frame, np.eye(4, dtype=np.float32), [c], {}, 42)
+            self.assertEqual(result[3], [3, 3, 2])
+            np.testing.assert_array_equal(result[0], [[0, 0, 1]])
+            self.assertEqual(c.depth[frame, 0, 0], 1.0)
+
+
+class Resources(unittest.TestCase):
+    def test_memory_tiers(self):
+        self.assertEqual(choose_profile(20000), "quality")
+        self.assertEqual(choose_profile(6000), "laptop")
+        self.assertEqual(choose_profile(3600), "compact")
+        with self.assertRaises(RuntimeError):
+            choose_profile(1000)
+        for p in PROFILES.values():
+            self.assertLess(p["points"], p["capacity"] // 2)
+            self.assertLessEqual(p["initial_capacity"], p["capacity"] // 2)
+            self.assertGreaterEqual(p["steps"], 1600)
+
+
+if __name__ == "__main__":
+    unittest.main()

@@ -1,0 +1,344 @@
+"""Read five-camera Waymo scenes in the DriveStudio preprocessing layout.
+
+Camera axes, track-local coordinates and movement thresholds follow DriveStudio.
+This module operates directly on the preprocessed files. It imports no dataset
+loader from other repositories and never writes inside the scene.
+"""
+
+from __future__ import annotations
+
+import json
+import zlib
+from concurrent.futures import ThreadPoolExecutor
+from pathlib import Path
+from time import perf_counter
+
+import cv2
+import numpy as np
+import torch
+from PIL import Image
+
+from .body import make_smpl
+
+OPENCV_TO_WAYMO = np.array([[0, 0, 1, 0], [-1, 0, 0, 0], [0, -1, 0, 0], [0, 0, 0, 1]], dtype=np.float64)
+
+
+def resolve_scene(root, scene=None):
+    root = Path(root).expanduser().resolve()
+    if scene is not None:
+        key = str(scene)
+        if not key.isdecimal():
+            raise ValueError("Waymo scene must be a numeric ID, e.g. 000 or 066")
+        key = key.zfill(3)
+        if root.name != key or not (root / "ego_pose").is_dir():
+            root = root / key
+    required = [
+        "ego_pose",
+        "intrinsics",
+        "extrinsics",
+        "images",
+        "sky_masks",
+        "lidar",
+        "instances/instances_info.json",
+    ]
+    absent = [s for s in required if not (root / s).exists()]
+    if absent:
+        raise FileNotFoundError(
+            f"Missing {', '.join(absent)} in {root}. Pass the scene folder or --data ROOT --scene ID."
+        )
+    return root
+
+
+def mask_folder(path):
+    for name in ("fine_dynamic_masks", "dynamic_masks"):
+        folder = path / name
+        if (folder / "all").is_dir():
+            return folder
+    raise FileNotFoundError(f"No dynamic mask directory in {path}")
+
+
+def read_pixels(path, mode):
+    # imdecode also accepts non-ASCII paths on Windows.
+    result = cv2.imdecode(np.fromfile(path, dtype=np.uint8), mode)
+    if result is None:
+        raise ValueError(f"Cannot decode {path}")
+    return result
+
+
+def calibration(path, index, scale):
+    with Image.open(path / "images" / f"000_{index}.jpg") as image:
+        width, height = image.size
+    w, h = round(width * scale), round(height * scale)
+    intrinsics = np.loadtxt(path / "intrinsics" / f"{index}.txt").ravel()
+    if len(intrinsics) < 9 or not np.isfinite(intrinsics).all() or min(intrinsics[:2]) <= 0:
+        raise ValueError(f"Invalid focal length or distortion for camera {index}")
+    fx, fy, cx, cy = intrinsics[:4]
+    k = np.array(
+        [[fx * w / width, 0, cx * w / width], [0, fy * h / height, cy * h / height], [0, 0, 1]], np.float32
+    )
+    d = np.asarray(intrinsics[4:9], np.float32)
+    extrinsics = np.loadtxt(path / "extrinsics" / f"{index}.txt").reshape(4, 4) @ OPENCV_TO_WAYMO
+    return (w, h), k, d, extrinsics
+
+
+class CameraBuffers:
+    def __init__(self, path, index, ego, scale, people, decode):
+        self.root, self.cam_id, self.decode_mode = path, index, decode
+        self.people = people
+        self.masks = mask_folder(path)
+        self.size_wh, self.k, self.d, ext = calibration(path, index, scale)
+        self.WIDTH, self.HEIGHT = self.size_wh
+        self.cam_to_worlds = torch.from_numpy((ego @ ext).astype(np.float32))
+        self.maps = cv2.initUndistortRectifyMap(self.k, self.d, None, self.k, self.size_wh, cv2.CV_16SC2)
+        shape = (len(ego), self.HEIGHT, self.WIDTH)
+        self.rgb = np.empty((*shape, 3), np.uint8)
+        self.mask_bits = np.empty(shape, np.uint8)
+        self.depth = np.empty(shape, np.float32)
+        self.reduction = cv2.IMREAD_REDUCED_COLOR_4 if scale <= 0.25 else cv2.IMREAD_REDUCED_COLOR_2
+
+    def decode(self, t):
+        name = f"{t:03d}_{self.cam_id}"
+
+        def mask(path, nearest=False):
+            arr = read_pixels(path, cv2.IMREAD_GRAYSCALE)
+            arr = cv2.resize(
+                arr, self.size_wh, interpolation=cv2.INTER_NEAREST if nearest else cv2.INTER_AREA
+            )
+            return cv2.remap(arr, *self.maps, interpolation=cv2.INTER_LINEAR) > 0
+
+        path = self.root / "images" / (name + ".jpg")
+        if self.decode_mode == "pil":
+            with Image.open(path) as image:
+                rgb = np.asarray(image.convert("RGB").resize(self.size_wh, Image.Resampling.BILINEAR))
+        else:
+            bgr = read_pixels(path, self.reduction)
+            if bgr.shape[1::-1] != self.size_wh:
+                bgr = cv2.resize(bgr, self.size_wh, interpolation=cv2.INTER_AREA)
+            rgb = cv2.cvtColor(bgr, cv2.COLOR_BGR2RGB)
+        cv2.remap(rgb, *self.maps, interpolation=cv2.INTER_LINEAR, dst=self.rgb[t])
+        sky = mask(self.root / "sky_masks" / (name + ".png"), True)
+        dyn = mask(self.masks / "all" / (name + ".png"))
+        self.mask_bits[t] = sky.astype(np.uint8) | (dyn.astype(np.uint8) << 1)
+        if self.people:
+            human = mask(self.masks / "human" / (name + ".png"))
+            self.mask_bits[t] |= human.astype(np.uint8) << 2
+
+
+def actors(path, frames, origin, smpl_model):
+    """Same time base, local frame, box size and movement thresholds as DriveStudio."""
+    tracks = json.loads((path / "instances/instances_info.json").read_text())
+    hpath = path / "humanpose/smpl.pkl"
+    human = {}
+    if smpl_model:
+        import joblib
+
+        if not hpath.is_file() or not smpl_model.is_file():
+            raise FileNotFoundError("SMPL mode requires both a trusted model and humanpose/smpl.pkl")
+        human = {int(k): v for k, v in joblib.load(hpath).items()}
+    objects = {}
+    for name, v in sorted(tracks.items(), key=lambda kv: int(kv[0])):
+        i = int(name)
+        kind = v["class_name"]
+        a = v["frame_annotations"]
+        t = np.asarray(a["frame_idx"], dtype=int)
+        if len(t) < 2:
+            continue
+        if np.any(np.diff(t) <= 0) or t[0] < 0 or t[-1] >= frames:
+            raise ValueError((name, "Invalid timestamps"))
+        world = np.array(a["obj_to_world"]).reshape(-1, 4, 4)
+        local = (origin @ world).astype(np.float32)
+        length = float(np.linalg.norm(np.diff(local[:, :3, 3], axis=0), axis=-1).sum())
+        if length <= (1.0 if kind == "Vehicle" else 0.5):
+            continue
+        size = np.asarray(a["box_size"], np.float32).mean(0)
+        pose = np.tile(np.eye(4, dtype=np.float32), (frames, 1, 1))
+        pose[t] = local
+        valid = np.zeros(frames, bool)
+        valid[t] = True
+        node = "RigidNodes" if kind == "Vehicle" else "DeformableNodes"
+        if kind == "Pedestrian" and i in human:
+            mask = human[i]["valid_mask"].numpy().astype(bool) & valid
+            if mask.sum() >= 2 and np.linalg.norm(np.diff(pose[mask, :3, 3], axis=0), axis=-1).sum() > 0.5:
+                node = "SMPLNodes"
+        if kind not in ("Vehicle", "Pedestrian", "Cyclist") or np.any(size <= 0):
+            raise ValueError((i, kind, size))
+        objects[i] = {
+            "kind": kind,
+            "node": node,
+            "length": length,
+            "poses": pose,
+            "valid": valid,
+            "size": size,
+        }
+    return objects, human
+
+
+def project_frame(path, t, ego, cameras, objects, seed):
+    binary = path / "lidar" / f"{t:03d}.bin"
+    if binary.is_file():
+        a = np.fromfile(binary, np.float32)
+    else:
+        a = np.frombuffer(zlib.decompress(binary.with_suffix(".bin.gz").read_bytes(), 31), dtype=np.float32)
+    xyz = a.reshape(-1, 14)[:, 3:6]
+    raw = len(xyz)
+    xyz = xyz[(xyz[:, 0] > -2) & (xyz[:, 0] < 80)]
+    xyz = np.ascontiguousarray(xyz @ ego[:3, :3].T + ego[:3, 3], dtype=np.float32)
+    rgb = np.zeros_like(xyz, dtype=np.uint8)
+    visible = np.zeros(len(xyz), bool)
+    bits = np.zeros(len(xyz), np.uint8)
+    for cam in cameras:
+        K, C = cam.k, cam.cam_to_worlds[t].numpy()
+        uvz = (xyz - C[:3, 3]) @ (K @ C[:3, :3].T).T
+        x, y, z = uvz.T
+        idx = np.flatnonzero((z > 0.2) & (x >= 0) & (x < cam.WIDTH * z) & (y >= 0) & (y < cam.HEIGHT * z))
+        u, v = (uvz[idx, :2] / z[idx, None]).astype(np.int32).T
+        u, v = np.minimum(u, cam.WIDTH - 1), np.minimum(v, cam.HEIGHT - 1)
+        depth = cam.depth[t]
+        depth.fill(np.inf)
+        np.minimum.at(depth, (v, u), z[idx])
+        depth[np.isinf(depth)] = 0
+        same = z[idx] < depth[v, u] + 0.15
+        idx, u, v = idx[same], u[same], v[same]
+        visible[idx] = True
+        rgb[idx] = cam.rgb[t, v, u]
+        bits[idx] |= cam.mask_bits[t, v, u]
+    seen = np.flatnonzero(visible)
+    parts = {}
+    active = [i for i, x in objects.items() if x["valid"][t]]
+    if active:
+        mat = np.stack([objects[i]["poses"][t, :3] for i in active])
+        half = np.stack([objects[i]["size"] for i in active]) * 0.5
+        bounds = np.ascontiguousarray(
+            np.c_[
+                mat.reshape(len(mat), 12),
+                (np.abs(mat[:, :, :3]) @ half[:, :, None])[:, :, 0] + 1.0e-4,
+                1.0 / half,
+            ],
+            dtype=np.float32,
+        )
+        pos = xyz[seen].copy(order="C")
+        from _instantdrive import assign_boxes
+
+        owner, local = assign_boxes(pos, bounds)
+        found = np.flatnonzero(owner >= 0)
+        if len(found):
+            order = found[np.argsort(owner[found], kind="stable")]
+            ids, start = np.unique(owner[order], return_index=True)
+            for j, ind in zip(ids, np.split(order, start[1:])):
+                parts[active[j]] = (local[ind], rgb[seen[ind]])
+            bits[seen[found]] |= 16
+    static = seen[bits[seen] == 0]
+    if len(static) > 50000:
+        static = np.random.default_rng(seed + t).choice(static, 50000, replace=False)
+    return xyz[static], rgb[static], parts, [raw, len(xyz), len(seen)]
+
+
+def prepare(a):
+    start = perf_counter()
+    path = a.input.resolve()
+    cache = a.cache.resolve()
+    cache.mkdir(parents=True, exist_ok=True)
+    cv2.setNumThreads(1)
+    frames = len(list((path / "ego_pose").glob("*.txt")))
+    if frames < 2 or sorted(p.stem for p in (path / "ego_pose").glob("*.txt")) != [
+        f"{i:03d}" for i in range(frames)
+    ]:
+        raise ValueError("Expected contiguous Waymo frames")
+    a.people = (mask_folder(path) / "human").is_dir()
+    all_ego = np.stack([np.loadtxt(path / "ego_pose" / f"{t:03d}.txt") for t in range(frames)])
+    origin = np.linalg.inv(all_ego[0])
+    poses = origin @ all_ego
+    ego = poses.astype(np.float32)
+    objects, human = actors(path, frames, origin, a.smpl_model)
+    cameras = [CameraBuffers(path, j, poses, a.scale, a.people, a.decode) for j in range(5)]
+
+    def frame(t):
+        for cam in cameras:
+            cam.decode(t)
+        return project_frame(path, t, ego[t], cameras, objects, a.seed)
+
+    print(f"Reading {frames} frames, {frames * 5} views, {a.workers} workers", flush=True)
+    with ThreadPoolExecutor(max_workers=a.workers) as pool:
+        init = pool.submit(make_smpl, objects, human, cameras, cache, a.smpl_model)
+        chunks = list(pool.map(frame, range(frames)))
+        init.result()
+    counts = np.sum([c[3] for c in chunks], axis=0).tolist()
+    if (path / "input_validation.json").exists():
+        val = json.loads((path / "input_validation.json").read_text())
+        if val["frames"] != frames or val["images"] != frames * 5 or val["lidar_points"] != counts[0]:
+            raise ValueError("Raw input coverage does not match the validation record")
+    tracks, ignored = [], []
+    for i, o in objects.items():
+        hits = [(t, c[2][i]) for t, c in enumerate(chunks) if i in c[2]]
+        if o["node"] != "SMPLNodes" and not hits:
+            ignored.append(
+                {"id": i, "kind": o["kind"], "reason": "no projected LiDAR sample in moving box"}
+            )
+            continue
+        if hits:
+            pts, rgb = [np.concatenate(x) for x in zip(*(x for _, x in hits))]
+        else:
+            pts = np.empty((0, 3), np.float32)
+            rgb = np.empty((0, 3), np.uint8)
+        total = len(pts)
+        limit = {"RigidNodes": a.vehicle_cap, "SMPLNodes": 4096, "DeformableNodes": a.deform_cap}[o["node"]]
+        if total > limit:
+            choice = np.random.default_rng(a.seed + i).choice(total, limit, replace=False)
+            pts, rgb = pts[choice], rgb[choice]
+        np.savez(
+            cache / f"track_{i}.npz",
+            pts=pts,
+            colors=rgb.astype(np.float32) / 255.0,
+            poses=o["poses"],
+            valid=o["valid"],
+            size=o["size"],
+        )
+        tracks.append(
+            {
+                "id": i,
+                "kind": o["kind"],
+                "node": o["node"],
+                "length_m": o["length"],
+                "raw_points": total,
+                "points": 6890 if o["node"] == "SMPLNodes" else len(pts),
+                "lidar_frames": len(hits),
+                "active_frames": int(o["valid"].sum()),
+            }
+        )
+    if not tracks:
+        raise ValueError(
+            "This release requires at least one moving track with camera-visible LiDAR or a body prior."
+        )
+    cams = [
+        {
+            "id": j,
+            "height": c.HEIGHT,
+            "width": c.WIDTH,
+            "K": c.k.tolist(),
+            "distortion": c.d.tolist(),
+            "images": frames,
+        }
+        for j, c in enumerate(cameras)
+    ]
+    xyz, rgb = (np.concatenate([chunk[k] for chunk in chunks]) for k in (0, 1))
+    meta = {
+        "source": path.name,
+        "frames": frames,
+        "images": 5 * frames,
+        "cameras": cams,
+        "lidar_counts": counts,
+        "human_masks": a.people,
+        "seed_points": a.points,
+        "voxel_m": a.voxel,
+        "seed": a.seed,
+        "tracks": tracks,
+        "unobserved": ignored,
+        "preparation_seconds": perf_counter() - start,
+        "scale": a.scale,
+    }
+    print("Waymo inputs ready", counts, "seconds", meta["preparation_seconds"])
+    for kind in ("Vehicle", "Pedestrian", "Cyclist", "RigidNodes", "SMPLNodes", "DeformableNodes"):
+        sub = [x for x in tracks if kind in (x["kind"], x["node"])]
+        print(kind, len(sub), sum(x["points"] for x in sub))
+    print("Without returns", len(ignored))
+    return meta, cameras, xyz, rgb

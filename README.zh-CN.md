@@ -1,0 +1,95 @@
+# InstantDrive
+
+[English](README.md) · [性能与测量口径](docs/benchmarks.md) · [实现说明](docs/architecture.md)
+
+InstantDrive 用五路相机图像、激光雷达和目标轨迹重建动态驾驶场景。背景、车辆、行人、骑行者、相机位姿、天空和颜色校正共用一个 CUDA 训练过程。训练后可单独加载 `model.pt` 渲染。源码已包含所需的 CUDA 算子，不需要另行安装 InstantGS 或 DriveStudio。
+
+## 安装
+
+建议使用 Python 3.11、PyTorch 2.7.0 的 CUDA 12.8 版、CUDA Toolkit 12.8，以及支持该版本的 NVIDIA 驱动。需要计算能力至少为 8.0 的 NVIDIA 显卡。Windows x64 需要 Visual Studio 2022 Build Tools 的 C++ 工作负载、MSVC v143 和 Windows SDK。Linux 参考环境使用 GCC/G++ 12。请先用 `nvidia-smi` 和 `nvcc --version` 确认驱动和编译器可用。
+
+```powershell
+git clone https://github.com/AAAsukaaaa/InstantDrive.git
+cd InstantDrive
+python -m venv .venv
+.\.venv\Scripts\Activate.ps1
+python -m pip install --upgrade pip
+python -m pip install torch==2.7.0 --index-url https://download.pytorch.org/whl/cu128
+python -m pip install -r requirements.txt
+python -m pip install --no-build-isolation --no-deps -e .
+python -m pip check
+python -m instantdrive build --verbose
+python -m unittest discover -s tests -v
+```
+
+在 Linux 上将激活命令换成 `source .venv/bin/activate`。如果 Windows 禁止激活脚本，也可直接使用 `.\.venv\Scripts\python.exe`。PyTorch 自带 CUDA 运行库，编译扩展还需要本机的 `nvcc` 和头文件。多版本并存时将 `CUDA_HOME` 指向目标工具包目录，Windows 下让 `CUDA_PATH` 保持一致，并将它的 `bin` 放到当前会话搜索路径首位。
+
+首次构建会编译扩展，之后根据源码、Python、PyTorch 和显卡架构复用已有结果。缓存目录默认是 `~/.cache/instantdrive`，可用 `INSTANTDRIVE_BUILD_DIR` 指定。编译内存不足时将 `MAX_JOBS` 设为 2。更换工具链后可运行 `python -m instantdrive build --rebuild`。
+
+## 使用自己的数据
+
+使用已获授权的 Waymo 数据，目录遵循 [DriveStudio 的五相机预处理格式](https://github.com/ziyc/drivestudio/blob/main/docs/Waymo.md)。本仓库从预处理结果开始，原始 TFRecord 转换需要单独完成。
+
+```text
+waymo_processed/
+  000/
+    ego_pose/000.txt
+    extrinsics/0.txt
+    intrinsics/0.txt
+    images/000_0.jpg
+    lidar/000.bin
+    sky_masks/000_0.png
+    fine_dynamic_masks/all/000_0.png
+    fine_dynamic_masks/human/000_0.png
+    instances/instances_info.json
+    humanpose/smpl.pkl
+  066/
+    lidar/000.bin.gz
+    ...
+```
+
+帧号从 000 开始连续递增，五个相机编号 0 至 4 对应前、左前、右前、左侧和右侧。激光雷达每条记录有 14 个 float32 数值，使用下标 3 至 5 的自车坐标系 XYZ。相机和车辆位姿为 4×4 矩阵。程序从图片读取实际尺寸，按比例调整内参并去畸变。
+
+优先读取 `fine_dynamic_masks/all`，缺失时回退到 `dynamic_masks/all`。对应的 `human` 目录可选。场景至少要有一个能获得可见激光点或人体先验的运动目标。程序直接读取 `.bin` 和 `.bin.gz`，不会修改原数据。
+
+## 在 8 GB 显卡上重建
+
+```powershell
+$Data = 'D:\datasets\waymo_processed'
+python -m instantdrive train --data $Data --scene 000 --profile auto --output outputs\000 --verify
+python -m instantdrive verify outputs\000
+python -m instantdrive render outputs\000 --camera 0 1 2 3 4 --evaluate $Data --output outputs\000\views
+
+python -m instantdrive train --data $Data --scene 066 --profile auto --output outputs\066 --verify
+python -m instantdrive verify outputs\066
+python -m instantdrive render outputs\066 --camera 0 1 2 3 4 --evaluate $Data --output outputs\066\views
+```
+
+把 `$Data` 换成自己的数据根目录，也可以用 `--data D:\datasets\waymo_processed\066` 直接指定单个场景。每轮请使用新的输出文件夹。训练、重载检查和视频导出分别计时。
+
+| 配置 | 训练宽度 | 更新次数 | 静态初始点上限 | 总高斯上限 |
+| --- | ---: | ---: | ---: | ---: |
+| `quality` | 960 | 41,400 | 900,000 | 3,600,000 |
+| `laptop` | 640 | 16,000 | 300,000 | 1,050,000 |
+| `compact` | 480 | 10,000 | 185,000 | 640,000 |
+
+`auto` 按启动时可用显存选择配置。可用 13 GiB 以上优先使用 `quality`，可用 5,000 MiB 以上使用 `laptop`，可用 3,100 MiB 以上使用 `compact`。这是根据约 200 帧场景估算的容量，桌面使用和其他 GPU 任务也会影响实际余量。三档都使用完整时间序列和五个相机。想为其他应用多留显存，可指定 `--profile compact`。建议配备 32 GB 系统内存。
+
+- `--workers` 调整 CPU 解码并发数。`--steps` 可覆盖步数，下限 1,600。`--decode pil` 可改用 Pillow 缩放 RGB 图像。`--seed` 设置采样种子，GPU 并行计算仍可能产生细小差异。
+- 默认行人和骑行者使用可学习的时变形变。有合法授权的中性人体模板以及对应的 `humanpose/smpl.pkl` 时，可附加 `--smpl-model /secure/SMPL_NEUTRAL.pkl` 启用 24 关节模型。只有显式指定模板才会读取人体 pickle 文件。请仅使用可信来源的文件。
+- `--verify` 在保存后渲染首、中、尾三帧的五路图像。`verify` 用新进程加载检查点并对照这 15 个视图。`train.json` 记录实际更新数、覆盖率、耗时和显存，`scene.json` 记录参与和未参与建模的目标，`settings.json` 记录配置。`model.pt` 用于渲染，不含续训所需的优化器状态。
+
+## 查看结果
+
+视频按相机编号保存为 `cam_0.mp4` 到 `cam_4.mp4`，默认每秒 10 帧。编码时会为奇数高度补一行。`render.json` 记录补行前尺寸以及可选的原视角指标。
+
+```powershell
+python -m instantdrive render outputs\066 --camera 0 --frames 0 99 198 --images --no-video --output outputs\066\frames
+python -m instantdrive render outputs\066 --camera 0 --width 960 --offset 1 --output outputs\066\right
+```
+
+`--offset` 以米为单位沿前相机右轴横移整个相机组，正值向右。原视角 PSNR 不能验证横移视角质量，因此启用横移时禁止同时传入 `--evaluate`。只想测指标时使用 `--evaluate 数据根目录 --no-video`。
+
+## 许可与致谢
+
+本项目基于 [InstantGS](https://github.com/jonggul2/InstantGS) 和 [DriveStudio](https://github.com/ziyc/drivestudio)。源码采用 [Apache-2.0](LICENSE)，保留 [DriveStudio 的 MIT 声明](licenses/DriveStudio.txt)。来源和改动见 [NOTICE](NOTICE)。研究使用时请致谢相应上游工作。Waymo 数据、人体模板、姿态标注、训练模型和实验媒体均需另行管理，并遵守各自的授权条款。

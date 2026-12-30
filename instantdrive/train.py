@@ -1,0 +1,187 @@
+"""One process, one shared CUDA state and one model per scene."""
+
+from __future__ import annotations
+
+import json
+import random
+import time
+from collections import Counter
+from pathlib import Path
+from types import SimpleNamespace
+
+import numpy as np
+import torch
+
+from .checkpoint import snapshot, write_json
+from .engine import prepare_render_state, prepare_training_state
+from .engine.model import BasicPointCloud, GaussianModel
+from .engine.schedule import training_schedule
+from .motion import Actors
+from .profiles import MIB, optimizer
+from .seeds import draw
+from .views import Views
+from .waymo import prepare
+
+
+def train(args, start_wall):
+    out = args.output
+    folder = args.cache
+    torch.cuda.reset_peak_memory_stats()
+    meta, cameras, points, initial_rgb = prepare(args)
+    inputs_ready = time.perf_counter()
+    meta, static_xyz, static_rgb = draw(meta, points, initial_rgb)
+    del points, initial_rgb
+    torch.cuda.empty_cache()
+    write_json(out / "scene.json", meta)
+    if not meta["human_masks"]:
+        args.human_weight = args.dynamic
+    actors = Actors(folder, meta, args.knots, args.axes)
+    opt = optimizer(args)
+    write_json(
+        out / "settings.json",
+        {
+            "instantgs": vars(opt),
+            "joint": {
+                k: str(v) if isinstance(v, Path) else v
+                for k, v in vars(args).items()
+                if k not in ("cache", "smpl_model")
+            },
+        },
+    )
+    seed = meta["seed"]
+    random.seed(seed)
+    np.random.seed(seed)
+    torch.manual_seed(seed)
+    schedule = training_schedule(opt)
+    n = actors.count
+    xyz = np.concatenate([actors.xyz, static_xyz])
+    colors = np.concatenate([actors.rgb, static_rgb.astype(np.float32) / 255.0])
+    if len(xyz) > args.capacity // 2:
+        raise ValueError(
+            f"Initial cloud exceeds {args.capacity // 2:,} Gaussians. Choose a larger profile."
+        )
+    bbox = np.array(meta["aabb"])
+    extent = float(np.max(bbox[1] - bbox[0]) * 0.55)
+    views = Views(args, meta, schedule, actors, cameras)
+    torch.cuda.empty_cache()
+    print(
+        "Loaded cameras",
+        len(views.cameras),
+        "dynamic views",
+        len(views.dynamic),
+        "elapsed",
+        time.perf_counter() - start_wall,
+    )
+    g = GaussianModel()
+    g.create_from_pcd(BasicPointCloud(xyz, colors), extent, opt.pcd_init_opacity)
+    actors.init_gaussians(g.gaussian_parameters)
+    g.setup_training(opt, schedule, xyz, opt.initial_capacity)
+    if not torch.allclose(g.get_xyz[:n], torch.tensor(actors.xyz, device="cuda"), atol=1e-5):
+        raise RuntimeError("Actor prefix changed during initialization")
+    scene = SimpleNamespace(
+        gaussians=g,
+        train_cameras=views,
+        cameras_extent=extent,
+        background=torch.zeros(3, device="cuda"),
+        bg_color=(0.0, 0.0, 0.0),
+    )
+    state = prepare_training_state(scene, opt, schedule)
+    torch.cuda.synchronize()
+    start = time.perf_counter()
+    print("Joint training ready after", round(start - start_wall, 3), "s")
+    min_free = torch.cuda.mem_get_info()[0]
+    max_extra = 0
+    max_count = len(g.get_xyz)
+    for step in range(1, opt.iterations):
+        state.train_step(step)
+        if step in schedule.density_iterations:
+            state.densify_and_prune(step)
+            max_count = max(max_count, len(g.get_xyz))
+            if max_count > args.capacity // 2:
+                raise RuntimeError("Exceeded point budget")
+        if args.profile != "quality" and step % 128 == 0:
+            # Bound the queued GPU work on a desktop that also drives a display.
+            torch.cuda.synchronize()
+        if step % 1000 == 0 or step == args.steps or step in (1, 200, 400, 600, 800):
+            torch.cuda.synchronize()
+            min_free = min(min_free, torch.cuda.mem_get_info()[0])
+            max_extra = max(max_extra, state.state_buffer_bytes)
+            counters = views.counters[:4].tolist()
+            if step % 2000 == 0 or step == args.steps or step == 1:
+                print(
+                    f"Step {step}/{args.steps} | {len(g.get_xyz):,} points | "
+                    f"{time.perf_counter() - start:.2f} s | {min_free / MIB:.0f} MiB min free",
+                    flush=True,
+                )
+            if counters[2] or not torch.isfinite(views.variables).all().item():
+                raise FloatingPointError("Nonfinite CUDA state")
+    state.finalize_training()
+    torch.cuda.synchronize()
+    end = time.perf_counter()
+    counts = views.counters.cpu().numpy()
+    if not (np.isfinite(views.diag.cpu().numpy()).all() and views.diag[1].item() > 0):
+        raise RuntimeError("No usable LiDAR supervision or invalid CUDA diagnostics")
+    if counts[1] != args.steps or counts[2] != 0 or not np.array_equal(counts[8:], views.counts):
+        raise RuntimeError(
+            f"GPU commits, sampling log or finite check failed {counts[:8]} {counts[8:].sum()} / {views.counts.sum()}"
+        )
+    count = counts[8:].reshape(-1, 5)
+    report = {
+        "profile": args.profile,
+        "gpu": torch.cuda.get_device_name(),
+        "torch": torch.__version__,
+        "steps": args.steps,
+        "scene": str(meta["source"]),
+        "input_points": len(xyz),
+        "total_points": len(g.get_xyz),
+        "static_points": len(g.get_xyz) - n,
+        "camera_counts": count.sum(0).tolist(),
+        "distinct_views": int((count > 0).sum()),
+        "total_samples": int(count.sum()),
+        "min_samples": int(count.min()),
+        "max_samples": int(count.max()),
+        "dynamic_samples": int(views.counts[views.dynamic].sum()),
+        "sh_degree": int(g.active_sh_degree),
+        "training_sec": end - start,
+        "setup_sec": start - inputs_ready,
+        "startup_and_input_sec": inputs_ready - start_wall,
+        "structure_sec": state.structure_tensor_time_sec,
+        "sampled_depth": views.diag[:2].tolist(),
+        "peak_allocated_bytes": torch.cuda.max_memory_allocated(),
+    }
+    report.update(
+        frames=meta["frames"],
+        training_width=args.width,
+        tracked_by_class=dict(Counter(t["kind"] for t in actors.tracks)),
+        tracked_by_model=dict(Counter(t["node"] for t in actors.tracks)),
+        actor_points=n,
+        peak_points=max_count,
+        point_limit=args.capacity // 2,
+        all_views=meta["images"],
+        unobserved_tracks=len(meta["unobserved"]),
+        preparation_sec=meta["preparation_seconds"],
+        free_mib_at_start=args.free_mib,
+        device_total_mib=args.total_mib,
+        min_free_mib=min_free // MIB,
+        peak_reserved_mib=round(torch.cuda.max_memory_reserved() / MIB, 2),
+        max_sampled_driver_buffers_mib=round(max_extra / MIB, 2),
+        updates_verified=int(counts[1]),
+        finite_faults=int(counts[2]),
+        max_warp_m=float(actors.field[..., :3].abs().max()) if actors.warps else 0.0,
+    )
+    state.release_buffers()
+    g.release_training_storage()
+    del state
+    report["model_bytes"] = snapshot(out / "model.pt", meta, scene, views, actors, opt.compact_box_mult)
+    report.update(export_sec=time.perf_counter() - end, wall_sec=time.perf_counter() - start_wall)
+    write_json(out / "train.json", report)
+    print(json.dumps(report, allow_nan=False), flush=True)
+    if args.verify:
+        # Outside the training timer. Compare against a fresh model load later.
+        render = prepare_render_state(scene, opt.compact_box_mult, fp16_image=True)
+        predictions = {}
+        for cam in views.cameras:
+            if cam.uid // 5 in (0, meta["frames"] // 2, meta["frames"] - 1):
+                predictions[str(cam.uid)] = render.render(cam).cpu().numpy()
+        np.savez(out / "reference.npz", **predictions)
+    return report

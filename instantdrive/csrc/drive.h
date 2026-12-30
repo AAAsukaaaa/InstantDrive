@@ -1,0 +1,60 @@
+#pragma once
+#include <cuda_runtime.h>
+#include <cstdint>
+
+// One drive scene per process. Pointers are kept alive by the Python state owner.
+// Camera input and object transforms are row-major. The rasterizer's views are
+// column-major, with normalized principal offsets and a UID in the bottom row.
+struct Drive {
+    int rigid, frames, skySize, capacity, rayCount, steps, stride, maxPixels;
+    float depthWeight, maskWeight, skyLR, affineLR, cameraLR, objectLR, dynamic, matteWeight;
+    float *view, *center, *reference, *refObject, *object, *objectView;
+    float *settings, *variables, *moment, *variance, *gradient;
+    float4 *sky, *skyMoment, *skyVariance, *skyGrad;
+    int *queue, *counter;
+    unsigned char *bits;
+    int2 *rays;
+    float *depth, *depthGrad;
+    unsigned int *raw, *bgDot;
+    float *diag;
+    // The protected prefix contains rigid objects, warp fields, then SMPL vertices.
+    int actors, cars, fields, bodies, carPoints, chunks, knots, axes;
+    float fieldLR, jointLR, humanWeight;
+    float2* sideCoords;                // frozen normalized x and y for the warp adjoint
+    int *owner;
+    int4 *ranges;                       // chunks, each entirely within one actor
+    float *invHeight, *actorState, *field;
+    float4 *live;                       // two active views, local deformed position + coordinate
+    float3 *itemGrad;                   // [view,point,force/moment]
+    int4 *joints; float4 *bindings;      // four nonzero skinning entries per vertex
+    float *bones, *jointState;
+    int2 *tree;                         // parent and bitset of descendants
+};
+extern int driveRigidCount, driveCapacity, drivePixelCapacity;
+void driveShadeRender(int, int, const float*, void*, cudaStream_t);
+constexpr int kDriveShards=256;
+const float* driveProjectedDepth();
+void thinCandidates(bool* split, bool* clone, int n, int64_t room, int64_t demand,
+                    int iteration, int attempt, cudaStream_t stream);
+void bindDrive(Drive);
+void setDriveForward(Drive);
+void setDriveBackward(Drive);
+void setDriveStep(Drive);
+#ifdef __CUDACC__
+static __constant__ Drive ds;
+#define DRIVE_SETTER(NAME) \
+    void NAME(Drive a) { auto e=cudaMemcpyToSymbol(ds,&a,sizeof(Drive)); \
+        if (e!=cudaSuccess) throw std::runtime_error(cudaGetErrorString(e)); }
+#endif
+
+#ifdef DRIVE_LAUNCH
+#include "rasterizer/kernels.h"
+const __half2* driveRaw();
+void driveMotion(int B,const float* xyz,const float* views,CameraImageIndices ids,cudaStream_t,launch_graph::List*);
+void driveComposite(int B, int W, int H, const float* views, CameraImageIndices ids, const uint32_t* states,
+    void *color, cudaStream_t stream, launch_graph::List* record);
+void driveGradients(int B, int P, int W, int H, const float* views, CameraImageIndices ids, const uint32_t* states,
+    const uint32_t* pixelGrad, const uint2* ranges, const uint32_t* pointList, const Mean2DConicOpacity* splats,
+    float* grads, float* opacityGrad, cudaStream_t stream, launch_graph::List* record);
+void driveUpdate(int B, const float* views, CameraImageIndices ids, cudaStream_t stream, launch_graph::List* record);
+#endif

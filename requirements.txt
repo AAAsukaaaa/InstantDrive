@@ -1,0 +1,12 @@
+# Install torch from the cu128 index first (see README).
+torch==2.7.0
+numpy==1.26.4
+scipy==1.13.1
+opencv-python-headless==4.11.0.86
+Pillow>=10,<14
+joblib>=1.4,<2
+cloudpickle>=3,<4
+ninja>=1.11,<2
+setuptools>=75.8,<81
+wheel>=0.45
+packaging>=23

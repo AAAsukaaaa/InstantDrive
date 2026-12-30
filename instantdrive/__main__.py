@@ -1,0 +1,106 @@
+"""Command-line entry point for InstantDrive."""
+
+from __future__ import annotations
+
+import argparse
+import os
+import tempfile
+from pathlib import Path
+from time import perf_counter
+
+from .profiles import PROFILES, configure
+
+
+def parser():
+    cli = argparse.ArgumentParser(
+        prog="instantdrive", description="Joint CUDA reconstruction of Waymo driving scenes."
+    )
+    commands = cli.add_subparsers(dest="command", required=True)
+    build = commands.add_parser("build", help="Build the packaged CUDA backend ahead of time")
+    build.add_argument("--verbose", action="store_true")
+    build.add_argument("--rebuild", action="store_true")
+    fit = commands.add_parser("train", help="Fit one scene and write an inference checkpoint")
+    fit.add_argument("--data", type=Path, required=True, help="Processed dataset root or scene folder")
+    fit.add_argument("--scene", help="Scene ID when --data points at a dataset root")
+    fit.add_argument("--output", "-o", type=Path, required=True, help="New run directory")
+    fit.add_argument("--profile", choices=["auto", *PROFILES], default="auto")
+    fit.add_argument("--steps", type=int, help="Override the optimizer update count (>=1600)")
+    fit.add_argument("--workers", type=int, help="CPU image and point cloud workers")
+    fit.add_argument("--seed", type=int, default=0)
+    fit.add_argument("--decode", choices=("fast", "pil"), default="fast")
+    fit.add_argument(
+        "--smpl-model",
+        type=Path,
+        help="Optional trusted neutral SMPL .pkl. Also loads trusted humanpose/smpl.pkl.",
+    )
+    fit.add_argument(
+        "--verify", action="store_true", help="Save 15 post-training renders for an independent reload test"
+    )
+    draw = commands.add_parser(
+        "render", help="Render or evaluate a trained model without the source projects"
+    )
+    draw.add_argument("model", type=Path, help="model.pt or the run folder")
+    draw.add_argument("--output", "-o", type=Path, required=True)
+    draw.add_argument("--camera", type=int, nargs="+", choices=range(5), default=[0])
+    draw.add_argument("--frames", type=int, nargs="+", help="Frame IDs, default is the full sequence")
+    draw.add_argument("--width", type=int, help="Render width, preserving aspect ratio")
+    draw.add_argument(
+        "--offset", type=float, default=0.0, help="Signed lateral rig shift in metres, positive right"
+    )
+    draw.add_argument("--fps", type=float, default=10.0)
+    draw.add_argument("--images", action="store_true", help="Write PNG files")
+    draw.add_argument("--no-video", action="store_true", help="Disable MP4 export")
+    draw.add_argument(
+        "--evaluate", type=Path, help="Processed dataset root or scene directory for original-view PSNR"
+    )
+    check = commands.add_parser("verify", help="Check reload fidelity against train --verify")
+    check.add_argument("model", type=Path)
+    return cli
+
+
+def main():
+    start = perf_counter()
+    args = parser().parse_args()
+    for k in ("OPENBLAS_NUM_THREADS", "MKL_NUM_THREADS", "OMP_NUM_THREADS"):
+        os.environ[k] = "1"
+    from .build import load
+
+    if args.command == "build":
+        backend = load(args.verbose, args.rebuild)
+        print(f"InstantDrive backend ready in {perf_counter() - start:.2f} s at {backend.__file__}")
+        return
+    if args.command == "train":
+        from .waymo import resolve_scene
+
+        args.input = resolve_scene(args.data, args.scene)
+        args.output = args.output.expanduser().resolve()
+        if args.output.is_relative_to(args.input):
+            raise ValueError("Choose an output directory outside the dataset scene")
+        if args.output.exists() and (not args.output.is_dir() or any(args.output.iterdir())):
+            raise FileExistsError(f"Refusing to overwrite a nonempty run directory: {args.output}")
+        if args.smpl_model:
+            args.smpl_model = args.smpl_model.resolve(strict=True)
+        if args.workers is not None and args.workers < 1:
+            raise ValueError("--workers must be positive")
+        configure(args)
+        load()
+        from .train import train
+
+        args.output.mkdir(parents=True, exist_ok=True)
+        with tempfile.TemporaryDirectory(prefix="inputs-", dir=args.output) as temp:
+            args.cache = Path(temp)
+            train(args, start)
+    else:
+        if args.model.is_dir():
+            args.model = args.model / "model.pt"
+        args.model = args.model.resolve(strict=True)
+        from .render import render, verify
+
+        if args.command == "verify":
+            verify(args.model)
+        else:
+            render(args)
+
+
+if __name__ == "__main__":
+    main()

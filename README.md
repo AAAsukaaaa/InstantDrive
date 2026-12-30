@@ -1,0 +1,110 @@
+# InstantDrive
+
+[简体中文](README.zh-CN.md) · [Installation](#installation) · [Input layout](#processed-waymo-data) · [Benchmarks](docs/benchmarks.md) · [Architecture](docs/architecture.md)
+
+InstantDrive reconstructs a moving street scene from synchronized five-camera Waymo images, LiDAR and annotated object tracks. A single GPU jointly fits the background, moving vehicles, deformable pedestrians and cyclists, camera corrections, a sky cube and photometric residuals. The resulting `model.pt` renders in a fresh process without the dataset or either upstream repository.
+
+The project builds on [InstantGS](https://github.com/jonggul2/InstantGS) and [DriveStudio](https://github.com/ziyc/drivestudio). Its CUDA sources and inference code ship in this repository. A preprocessed scene and a local NVIDIA toolchain are required.
+
+## Installation
+
+Use a fresh environment. The reference setup uses CPython 3.11, PyTorch 2.7.0 with CUDA 12.8, CUDA Toolkit 12.8 including `nvcc`, a compatible NVIDIA driver and one NVIDIA GPU with compute capability 8.0 or newer. Install GCC/G++ 12 on Linux, or Visual Studio 2022 Build Tools with MSVC v143, the C++ workload and Windows SDK on Windows x64. Check `nvidia-smi` and `nvcc --version` before building. A CUDA-enabled PyTorch wheel supplies runtime libraries. Compiling this project also needs the toolkit headers and compiler.
+
+```sh
+git clone https://github.com/AAAsukaaaa/InstantDrive.git
+cd InstantDrive
+python -m venv .venv
+```
+
+Activate with `source .venv/bin/activate` on Linux or `.\.venv\Scripts\Activate.ps1` in PowerShell. On Windows the x64 Native Tools command prompt also works with `.venv\Scripts\activate.bat`.
+
+```sh
+python -m pip install --upgrade pip
+python -m pip install torch==2.7.0 --index-url https://download.pytorch.org/whl/cu128
+python -m pip install -r requirements.txt
+python -m pip install --no-build-isolation --no-deps -e .
+python -m pip check
+python -m instantdrive build --verbose
+python -m unittest discover -s tests -v
+```
+
+Set `CUDA_HOME` to the toolkit root when multiple versions are installed. On Windows, also set `CUDA_PATH` to the same directory and put its `bin` directory first on `PATH`. Point `CC` and `CXX` to your host compilers on Linux if necessary. Use `MAX_JOBS=2` to reduce build memory. Build artifacts go to `~/.cache/instantdrive` or `INSTANTDRIVE_BUILD_DIR`. The first training or rendering command builds the extension automatically if needed. Rebuild explicitly with `python -m instantdrive build --rebuild` after a toolchain change.
+
+## Reconstruct a scene
+
+Pass the dataset root and a numeric scene ID, or supply the scene folder directly. Choose a fresh output directory per run.
+
+```sh
+python -m instantdrive train --data /datasets/waymo_processed --scene 066 --output outputs/066 --verify
+python -m instantdrive verify outputs/066
+python -m instantdrive render outputs/066 --camera 0 1 2 3 4 --output outputs/066/views
+```
+
+PowerShell example for a laptop with 8 GB of VRAM
+
+```powershell
+python -m instantdrive train --data D:\datasets\waymo_processed\000 --profile laptop --output outputs\000 --verify
+python -m instantdrive verify outputs\000
+python -m instantdrive render outputs\000 --camera 0 --frames 0 50 100 --images --no-video --output outputs\000\stills
+```
+
+`--verify` writes reference renders after the model has been saved. `verify` reloads the model in a separate invocation, renders all five cameras at the start, middle and end and checks normalized RGB errors. `train.json` reports input coverage, point count, GPU updates, memory and timing. `scene.json` lists the retained tracks and tracks without usable observations. `settings.json` records the run settings. `model.pt` is an inference model. Training resume is not supported.
+
+| Profile | Training width | Updates | Initial static points, up to | Total point limit |
+| --- | ---: | ---: | ---: | ---: |
+| `quality` | 960 | 41,400 | 900,000 | 3,600,000 |
+| `laptop` | 640 | 16,000 | 300,000 | 1,050,000 |
+| `compact` | 480 | 10,000 | 185,000 | 640,000 |
+
+`auto` selects a profile using free GPU memory at startup. It prefers `quality` from 13 GiB free, `laptop` from 5,000 MiB and `compact` from 3,100 MiB. These thresholds are estimates for sequences of about 200 frames. Every preset uses every frame and all five cameras. Choose `compact` to leave additional margin for other applications. Each GPU process owns one scene. Use `CUDA_VISIBLE_DEVICES` to select the GPU.
+
+Use `--steps` (at least 1,600) to change the update count, `--workers` to tune CPU decoding, `--seed` to set the initialization seed and `--decode pil` to request Pillow RGB resizing. The default uses reduced JPEG decoding. CUDA operations can produce small run-to-run differences.
+
+### Rendering and evaluation
+
+```sh
+python -m instantdrive render outputs/066 --camera 0 1 2 3 4 --evaluate /datasets/waymo_processed --output outputs/066/eval
+python -m instantdrive render outputs/066 --camera 0 --offset 1.0 --width 960 --output outputs/066/shift
+```
+
+`render` writes one MP4 per requested camera at 10 fps by default and records native image sizes in `render.json`. Video encoding pads an odd final row. Use `--images --no-video` for lossless PNG frames, `--frames 0 10 20` to select timestamps, or `--no-video --evaluate ROOT` for metrics only. `--offset` shifts the entire camera rig along the original forward camera's right axis in metres. `--evaluate` measures original-view RGB reconstruction with undistorted inputs. It rejects nonzero offsets. [Metric definitions and timing boundaries](docs/benchmarks.md).
+
+## Processed Waymo data
+
+Bring your own legally obtained [Waymo data](https://waymo.com/open/) in the [DriveStudio five-camera format](https://github.com/ziyc/drivestudio/blob/main/docs/Waymo.md). Raw TFRecord conversion is outside this package. The reader accepts both raw and gzip-compressed per-frame LiDAR files without modifying them.
+
+```text
+waymo_processed/
+  000/
+    ego_pose/000.txt
+    extrinsics/0.txt
+    intrinsics/0.txt
+    images/000_0.jpg
+    lidar/000.bin
+    sky_masks/000_0.png
+    fine_dynamic_masks/all/000_0.png
+    fine_dynamic_masks/human/000_0.png
+    instances/instances_info.json
+    humanpose/smpl.pkl
+  066/
+    lidar/000.bin.gz
+    ...
+```
+
+- Frames must be contiguous and zero based. Cameras 0–4 are front, front-left, front-right, side-left and side-right. Each calibration is shared across a camera's frames. We read the actual image dimensions.
+- Each LiDAR record contains 14 float32 values. Columns 3–5 are the ego-frame XYZ return in metres, using zero-based indexing. Pose matrices are 4×4. Intrinsics are `fx fy cx cy k1 k2 p1 p2 k3`.
+- `dynamic_masks/all` is the fallback for `fine_dynamic_masks/all`. The matching `human` directory is optional. At least one moving object with visible LiDAR or an eligible pose prior is required. The loader reports unused tracks.
+- Pedestrians and cyclists use a learned time-dependent deformation by default. A licensed neutral SMPL model and a matching `humanpose/smpl.pkl` enable optional articulated pedestrians via `--smpl-model /secure/SMPL_NEUTRAL.pkl`. Keep both files private. Only use trusted pickle files and trusted checkpoints. The default path does not open pose pickles.
+
+## Troubleshooting
+
+- If the compiler is missing, run `python -m instantdrive build --verbose` and check the active Python, `CUDA_HOME`, `nvcc` and host compiler. Use a short ASCII checkout/build path on Windows.
+- GPU memory includes PyTorch allocations, CUDA driver allocations and other applications. Reduce the profile, avoid concurrent jobs on the same card and use a new output folder after a failed run.
+- Keep enough host RAM for decoded RGB, masks and depth. A 32 GB system is recommended for the example sequences. Close unrelated workloads or reduce `--workers` if CPU or disk load is high.
+- An input mismatch is fatal if an existing `input_validation.json` disagrees with the observed frame, image or LiDAR counts. Do not mix annotations or calibration from different sequences.
+
+## Attribution and scope
+
+See [NOTICE](NOTICE), the [Apache-2.0 license](LICENSE) and [DriveStudio's MIT notice](licenses/DriveStudio.txt). If you use this work for research, please acknowledge [InstantGS](https://github.com/jonggul2/InstantGS#citation) and [DriveStudio](https://github.com/ziyc/drivestudio#citation).
+
+This project distributes source code. Waymo data, third-party models, SMPL templates, pose annotations, trained scenes and evaluation media are excluded. Respect the applicable dataset and [SMPL model terms](https://smpl.is.tue.mpg.de/modellicense.html), including for derived artifacts.

@@ -1,0 +1,248 @@
+// Per-batch articulated motion and its adjoint. Every chunk is owned by one
+// track. Two views may share a timestamp; their derivatives are summed before
+// a single optimizer update. Camera indices are time-major, five per time.
+#pragma once
+
+__device__ __forceinline__ float3 mCross(float3 a,float3 b) {
+    return {a.y*b.z-a.z*b.y,a.z*b.x-a.x*b.z,a.x*b.y-a.y*b.x};
+}
+__device__ __forceinline__ float3 mAdd(float3 a,float3 b) {
+    return {a.x+b.x,a.y+b.y,a.z+b.z};
+}
+__device__ __forceinline__ void mAccum(float* p,float3 g) {
+    atomicAdd(p,g.x); atomicAdd(p+1,g.y); atomicAdd(p+2,g.z);
+}
+__device__ __forceinline__ float3 mPoint(const float* r,float4 v) {
+    return {r[0]*v.x+r[1]*v.y+r[2]*v.z+r[3]*v.w,
+            r[4]*v.x+r[5]*v.y+r[6]*v.z+r[7]*v.w,
+            r[8]*v.x+r[9]*v.y+r[10]*v.z+r[11]*v.w};
+}
+__device__ __forceinline__ bool mActive(int uid,int id) {
+    return ds.objectView[(uid*ds.actors+id)*16+15]!=0.f;
+}
+
+// Two triangles per (normalized time, local coordinate) cell. The basis is
+// relu(1-(|u|+|v|+|u-v|)/2), so a native DS ReLU MLP can represent it exactly.
+template<bool REV>
+__device__ __forceinline__ float3 warpField(int id,int axis,int frame,float z,float3 p) {
+    const float t=frame*((ds.knots-1.f)/max(ds.frames-1,1));
+    const int a=int(floorf(t)),b=int(floorf(z));
+    const float x=t-a,y=z-b;
+    #pragma unroll
+    for(int j=0;j<3;j++) {
+        int k=a+(j==1 || (j==2 && x>y)), l=b+(j==1 || (j==2 && x<=y));
+        float w=j==0 ? 1.f-fmaxf(x,y) : j==1 ? fminf(x,y) : fabsf(x-y);
+        if(unsigned(k)>=unsigned(ds.knots) || unsigned(l)>=3u || w<=0.f) continue;
+        float* c=ds.field+((((id-ds.cars)*ds.axes+axis)*ds.knots+k)*3+l)*16;
+        if constexpr(REV) mAccum(c+9,{w*p.x,w*p.y,w*p.z});
+        else p=mAdd(p,{w*c[0],w*c[1],w*c[2]});
+    }
+    return p;
+}
+
+// Weighted bind-space vectors = w * (A0^-1 v - J). Exactly four or
+// fewer nonzero influences in the SMPL neutral template used here.
+template<bool REV>
+__device__ __forceinline__ float3 skinVertex(int frame,int i,float3 g) {
+    const int v=i-(ds.rigid-6890*ds.bodies);
+    const int slot=(frame*ds.bodies+v/6890)*24;
+    int4 set=ds.joints[v];
+    int ids[4]={set.x,set.y,set.z,set.w};
+    float3 p={};
+    #pragma unroll
+    for(int j=0;j<4;j++) {
+        float4 a=ds.bindings[4*v+j];
+        if(a.w==0.f) continue;
+        int k=slot+ids[j];
+        float3 q=mPoint(ds.bones+k*12,a);
+        if constexpr(REV) {
+            float* state=ds.jointState+k*32;
+            mAccum(state+21,{a.w*g.x,a.w*g.y,a.w*g.z});
+            mAccum(state+24,mCross(q,g));
+        } else p=mAdd(p,q);
+    }
+    return p;
+}
+__global__ void prepareMotion(Cameras cams,const float3* xyz) {
+    if(pair_overflow::overflowed()) return;
+    int4 range=ds.ranges[blockIdx.x];
+    int b=blockIdx.y,uid=cams.uid(b),id=range.z,i=range.x+threadIdx.x;
+    if(i>=range.y || !mActive(uid,id)) return;
+    int u=b*ds.rigid+i;
+    ds.itemGrad[u*2]={}; ds.itemGrad[u*2+1]={};
+    if(id<ds.cars) return;
+    float3 p;
+    float z=0.f;
+    if(id<ds.cars+ds.fields) {
+        p=xyz[i]; z=p.z*ds.invHeight[id]+1.f;
+        const float2 xy={p.x*ds.invHeight[id]*1.6f+1.f,p.y*ds.invHeight[id]*2.4f+1.f};
+        p=warpField<false>(id,0,uid/5,z,p);
+        if(ds.axes==3) {
+            int n=ds.rigid-6890*ds.bodies-ds.carPoints;
+            ds.sideCoords[b*n+i-ds.carPoints]=xy;
+            p=warpField<false>(id,1,uid/5,xy.x,p);
+            p=warpField<false>(id,2,uid/5,xy.y,p);
+        }
+    } else p=skinVertex<false>(uid/5,i,{});
+    ds.live[u]={p.x,p.y,p.z,z};
+}
+__global__ void motionAdjoint(Cameras cams) {
+    if(pair_overflow::overflowed()) return;
+    int4 range=ds.ranges[blockIdx.x];
+    int b=blockIdx.y,uid=cams.uid(b),id=range.z,i=range.x+threadIdx.x;
+    if(!mActive(uid,id)) return;
+    int u=b*ds.rigid+i;
+    float3 f={},m={};
+    if(i<range.y) {
+        f=ds.itemGrad[u*2]; m=ds.itemGrad[u*2+1];
+        if(id>=ds.cars && (f.x!=0.f || f.y!=0.f || f.z!=0.f)) {
+            if(id<ds.cars+ds.fields) {
+                warpField<true>(id,0,uid/5,ds.live[u].w,f);
+                if(ds.axes==3) {
+                    int n=ds.rigid-6890*ds.bodies-ds.carPoints;
+                    float2 xy=ds.sideCoords[b*n+i-ds.carPoints];
+                    warpField<true>(id,1,uid/5,xy.x,f);
+                    warpField<true>(id,2,uid/5,xy.y,f);
+                }
+            } else skinVertex<true>(uid/5,i,f);
+        }
+    }
+    float data[6]={f.x,f.y,f.z,m.x,m.y,m.z};
+    float* grad=ds.actorState+32*((uid/5)*ds.actors+id)+18;
+    #pragma unroll
+    for(int j=0;j<6;j++) {
+        float v=data[j];
+        #pragma unroll
+        for(int x=16;x;x>>=1) v+=__shfl_down_sync(FULL,v,x);
+        if((threadIdx.x&31)==0 && v!=0.f) atomicAdd(grad+j,v);
+    }
+}
+
+// Right-local gradients through R_prior exp(w). For translations convert
+// the local force to the chart of the measured reference pose.
+__device__ __forceinline__ float3 rotGrad(const float* w,float3 g,bool rotation) {
+    float a=w[0],b=w[1],c=w[2],q=a*a+b*b+c*c;
+    float A=1.f-q/6.f+q*q/120.f,B=.5f-q/24.f+q*q/720.f,C=1.f/6.f-q/120.f+q*q/5040.f;
+    float f=rotation?B:A,h=rotation?C:B;
+    float3 u=mCross({a,b,c},g),v=mCross({a,b,c},u);
+    return {g.x+f*u.x+h*v.x,g.y+f*u.y+h*v.y,g.z+f*u.z+h*v.z};
+}
+__device__ __forceinline__ float updateBounded(float g,float* p,int stride,float lr,float limit,float corr) {
+    float x=p[0]-adam(g,p[stride],p[2*stride],lr*decay(),corr,1e-10f);
+    return fmaxf(-limit,fminf(limit,x));
+}
+__global__ void actorStep(Cameras cams) {
+    if(pair_overflow::overflowed()) return;
+    int id=blockIdx.x,b=blockIdx.y,j=threadIdx.x,uid=cams.uid(b),frame=uid/5;
+    if(!mActive(uid,id) || (b && cams.uid(0)/5==frame)) return;
+    const int n=frame*ds.actors+id;
+    float* p=ds.actorState+32*n;
+    bool movable=(j<3 || (j<6 && id<ds.cars+ds.fields));
+    bool update=__any_sync(FULL,movable && p[18+j]!=0.f);
+    if(j<2) {
+        float* d=p+18+3*j;
+        float3 g=rotGrad(p+3,{d[0],d[1],d[2]},j==1);
+        d[0]=g.x; d[1]=g.y; d[2]=g.z;
+    }
+    __syncwarp();
+    if(j<6) {
+        if(update && movable) p[j]=updateBounded(p[18+j],p+j,6,j<3?ds.objectLR:ds.objectLR*.35f,
+                                                 j<3?.30f:.12f,correction(p[24]+1.f));
+        p[18+j]=0.f;
+    }
+    __syncwarp();
+    if(!j && update) {
+        p[24]+=1.f;
+        makePose(ds.refObject+16*n,p,ds.object+16*n);
+    }
+    __syncwarp();
+    // The camera can have changed even when the actor was out of view.
+    if(j<5) objectView(frame*5+j,id);
+}
+__global__ void fieldStep() {
+    if(pair_overflow::overflowed()) return;
+    int n=blockIdx.x*blockDim.x+threadIdx.x;
+    if(n>=ds.fields*ds.axes*ds.knots*3) return;
+    float* p=ds.field+n*16;
+    if(p[9]==0.f && p[10]==0.f && p[11]==0.f) return;
+    float corr=correction(++p[12]);
+    #pragma unroll
+    for(int j=0;j<3;j++) {
+        p[j]=updateBounded(p[9+j],p+j,3,ds.fieldLR,ds.axes==1 ? .22f : .115f,corr);
+        p[9+j]=0.f;
+    }
+}
+
+// One warp per person. Forces and moments already include the blend weights.
+// Sum descendant contributions, then recompute forward kinematics with
+// pointer doubling. All lanes take part even though only 24 own joints.
+__global__ void bodyStep(Cameras cams) {
+    if(pair_overflow::overflowed()) return;
+    int h=blockIdx.x,b=blockIdx.y,j=threadIdx.x,uid=cams.uid(b),frame=uid/5;
+    if(!mActive(uid,ds.cars+ds.fields+h) || (b && cams.uid(0)/5==frame)) return;
+    const int k=(frame*ds.bodies+h)*24+(j<24 ? j : 0);
+    float* state=ds.jointState+32*k;
+    float* bone=ds.bones+12*k;
+    __shared__ float3 force[24],moment[24];
+    bool used=false;
+    if(j<24) {
+        float3 f={state[21],state[22],state[23]},m={state[24],state[25],state[26]};
+        used=f.x!=0.f || f.y!=0.f || f.z!=0.f || m.x!=0.f || m.y!=0.f || m.z!=0.f;
+        force[j]=f; moment[j]=m;
+        #pragma unroll
+        for(int q=21;q<27;q++) state[q]=0.f;
+    }
+    if(!__any_sync(FULL,used)) return;
+    __syncwarp();
+    int parent=-1;
+    float x[12]={};
+    if(j<24) {
+        int2 meta=ds.tree[j];
+        parent=meta.x;
+        float3 f={},m={};
+        for(int bits=meta.y;bits;bits&=bits-1) {
+            int v=__ffs(bits)-1;
+            f=mAdd(f,force[v]); m=mAdd(m,moment[v]);
+        }
+        float3 a=mAdd(m,mCross(f,{bone[3],bone[7],bone[11]}));
+        float3 r={bone[0]*a.x+bone[4]*a.y+bone[8]*a.z,
+                  bone[1]*a.x+bone[5]*a.y+bone[9]*a.z,
+                  bone[2]*a.x+bone[6]*a.y+bone[10]*a.z};
+        r=rotGrad(state+12,r,true);
+        if(r.x!=0.f || r.y!=0.f || r.z!=0.f) {
+            float corr=correction(++state[27]);
+            state[12]=updateBounded(r.x,state+12,3,ds.jointLR,.16f,corr);
+            state[13]=updateBounded(r.y,state+13,3,ds.jointLR,.16f,corr);
+            state[14]=updateBounded(r.z,state+14,3,ds.jointLR,.16f,corr);
+        }
+        float w[6]={0.f,0.f,0.f,state[12],state[13],state[14]};
+        float prior[12];
+        #pragma unroll
+        for(int q=0;q<3;q++) {
+            #pragma unroll
+            for(int c=0;c<3;c++) prior[4*q+c]=state[3*q+c];
+            prior[4*q+3]=state[9+q];
+        }
+        makePose(prior,w,x);
+    }
+    #pragma unroll
+    for(int pass=0;pass<5;pass++) {
+        int src=parent<0 ? 0 : parent;
+        float p[12];
+        #pragma unroll
+        for(int q=0;q<12;q++) p[q]=__shfl_sync(FULL,x[q],src);
+        int higher=__shfl_sync(FULL,parent,src);
+        if(parent>=0) {
+            #pragma unroll
+            for(int c=0;c<4;c++) {
+                float3 v=mPoint(p,{x[c],x[4+c],x[8+c],c==3 ? 1.f : 0.f});
+                x[c]=v.x; x[4+c]=v.y; x[8+c]=v.z;
+            }
+            parent=higher;
+        }
+    }
+    if(j<24) {
+        #pragma unroll
+        for(int q=0;q<12;q++) bone[q]=x[q];
+    }
+}
