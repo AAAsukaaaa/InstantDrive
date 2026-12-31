@@ -165,6 +165,22 @@ class Inputs(unittest.TestCase):
 
 
 class Resources(unittest.TestCase):
+    def test_importing_schedule_does_not_load_cuda(self):
+        import subprocess
+        import sys
+
+        subprocess.run(
+            [
+                sys.executable,
+                "-c",
+                (
+                    "import sys; from instantdrive.engine import options, schedule; "
+                    "assert '_instantdrive' not in sys.modules"
+                ),
+            ],
+            check=True,
+        )
+
     def test_explicit_arch_does_not_probe_device(self):
         import os
         from unittest.mock import patch
