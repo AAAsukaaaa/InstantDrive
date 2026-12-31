@@ -194,6 +194,15 @@ def main():
             from .checkpoint import write_json
             from .layers import export_layers
 
+            # Both model.pt and reference.npz are closed. Layer export is
+            # CPU-only. Give unused CUDA blocks back to the desktop before
+            # an independent verifier starts reading the checkpoint.
+            if args.verify and args.profile == "turbo960":
+                import torch
+
+                torch.cuda.empty_cache()
+                free, _ = torch.cuda.mem_get_info()
+                print(f"Reference views ready, free MiB = {free // (1 << 20)}", flush=True)
             layers = export_layers(args.output, args.output / "layers")
             report.update(
                 layers_export_sec=layers["export_sec"], wall_with_layers_sec=perf_counter() - start
