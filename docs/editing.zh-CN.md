@@ -33,6 +33,12 @@ python -m instantdrive export-layers outputs\old_run -o outputs\old_layers --fra
 6. 移动车辆后如果出现边缘拉丝，用“所选”视图右击出现拉丝的部位。放大选区，调节“单点尺度上限”。可先试 0.25 米，再逐渐缩小。它限制球内每个高斯三条主轴各自的标准差，中心和轨迹保持不变。小于上限的轴保持不变。0 表示关闭此次限制。过小会产生空洞，应用前检查多个帧和相机。静态层也可使用此功能。
 7. Ctrl+S 或“保存场景副本”将完整结果写入输入图层旁的 `edits/edit_日期_时间/`，内有 `model.pt`、`layers/` 和 `changes.json`。预览“所选”时保存也会保留其他物体。打开新副本可以继续编辑。操作记录相对于当次打开的图层，请在同一份输入上重放一次。原件保留。
 
+### 移动后保持当前相机的观察角
+
+如果车辆横移后露出了缺少观测的侧面，选一帧能看到车辆的画面，点“保持观察角”。编辑器将相机中心到物体中心的两条射线投影到水平面，计算移动前后的夹角，设置偏航使该帧的水平观察方向相对车身保持一致。目标位置不变。此操作会改变车在世界里的朝向，要求车辆与车道严格平行时应自行核对。
+
+普通模式调整整条轨迹的基础偏航。关键帧模式只写入当前帧，保留已有平移，其他帧按既有插值规则过渡。如果物体与相机的距离变化很大，可在多个时刻分别打点。此功能以选定帧和相机为准，其他相机和帧仍可能看到未重建好的区域。
+
 ## 保存和恢复小型操作记录
 
 反复试改时，点击“保存记录”或按 Ctrl+Shift+S，编辑器只在输出目录下写入 `changes_日期_时间.json`，无需复制模型。它记录偏移与转向、关键帧、可见性、静态与动态笔刷顺序，以及当前相机、帧和选中 ID。点击“打开记录”或按 Ctrl+O 可继续调整。打开记录会替换当前的调整，重复打开同一份记录不会累加位移。Ctrl+Z 可按原顺序撤回笔刷。
@@ -81,6 +87,21 @@ python -m instantdrive export-layers outputs\changed -o outputs\changed\layers -
 ```powershell
 python -m instantdrive compose $L --changes motion.json -o outputs\motion
 ```
+
+## 按帧导出世界坐标下的动态层
+
+在外部 3DGS 编辑器里，将 `static.ply` 和下面导出的 `144.ply` 放在同一原点、保持相同单位，就能看到第 144 帧的背景和动态目标。无须逐个设置物体坐标。只需一辆车时可以用 `--only 52`，导出多个目标时可列出多个 ID。输出目录必须是新的。
+
+```powershell
+python -m instantdrive export-motion outputs/scene066/layers --frames 0 55 144 -o outputs/motion
+python -m instantdrive export-motion outputs/scene066/layers --frames 144 --only 52 --move 52 0 -0.85 0 -o outputs/car52
+python -m instantdrive export-motion outputs/scene066/layers --changes outputs/edit/changes.json --only 52 -o outputs/edited_track
+```
+
+- 帧号从 0 开始。去掉 `--frames` 输出完整序列，066 画质档全目标的 199 帧约需 5 GiB。按需选择帧和目标可减少存储。未启用或当前帧不在有效区间的目标会被跳过，整帧无目标时保留零点 PLY。
+- `sequence.json` 记录场景、单位、目标类别以及每帧点数和文件名。每帧的 `tracks` 中，`begin` 是该 ID 的首点下标，`end` 是下一个区间的起点。索引从 0 开始。
+- 逐帧文件已应用轨迹、形变和该帧的颜色残差。静态层、天空、相机曝光和编辑后使用的原始观察方向引用没有写入动态 PLY。外部工具的着色可能与内置渲染不同。
+- `--changes` 使用同一版输入图层保存的操作记录，导出动态层时忽略静态笔刷。也可直接给 `--move` 和 `--yaw`。单帧 PLY 的修改只影响那一帧。要让修改跟随整条轨迹，请编辑原始实例或在编辑器里改动后再导出。
 
 ## 图层文件与外部编辑
 

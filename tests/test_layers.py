@@ -12,7 +12,13 @@ import torch
 from instantdrive import ply
 from instantdrive.checkpoint import FORMAT, validate, write_json
 from instantdrive.layer_motion import local_positions, world_layer
-from instantdrive.layers import compose_layers, export_layers, original_visibility, save_composition
+from instantdrive.layers import (
+    compose_layers,
+    export_layers,
+    export_motion,
+    original_visibility,
+    save_composition,
+)
 
 
 def scene():
@@ -80,6 +86,33 @@ class Layers(unittest.TestCase):
         (self.root / "model.pt").unlink()
         self.manifest = self.layers / "layers.json"
         self.info = json.loads(self.manifest.read_text(encoding="utf8"))
+
+    def test_world_motion_export(self):
+        out = self.root / "motion"
+        index = export_motion(self.layers, out)
+        self.assertEqual(json.loads((out / "sequence.json").read_text("utf8")), index)
+        self.assertEqual([f["points"] for f in index["frames"]], [17, 54, 37, 54])
+        self.assertEqual(index["frames"][1]["tracks"][1], {"id": 2, "begin": 17, "end": 54})
+        self.assertEqual([t["id"] for t in index["tracks"]], [12, 2])
+        np.testing.assert_array_equal(ply.read_ply(out / "002.ply"), world_layer(self.original, 1, 2))
+        self.assertEqual((out / "003.ply").read_bytes(), (self.layers / "dynamic.ply").read_bytes())
+        with self.assertRaises(FileExistsError):
+            export_motion(self.layers, out)
+
+    def test_world_motion_selection(self):
+        out = self.root / "selected"
+        for frames in ([0, 0], [-1], [4], [], [False]):
+            with self.assertRaises(ValueError):
+                export_motion(self.layers, out, frames)
+            self.assertFalse(out.exists())
+        index = export_motion(self.layers, out, [2, 1], only=[12], move=[(12, 2, -1, 0)])
+        self.assertEqual([f["frame"] for f in index["frames"]], [1, 2])
+        self.assertEqual([t["id"] for t in index["tracks"]], [12])
+        expected = world_layer(self.original, 0, 1)
+        expected[:, :3] += (2, -1, 0)
+        np.testing.assert_allclose(ply.read_ply(out / "001.ply"), expected, atol=1e-6)
+        self.assertEqual(len(ply.read_ply(out / "002.ply")), 0)
+        self.assertFalse((out / "000.ply").exists())
 
     def test_actor_index_is_optional_and_keeps_gaps(self):
         from instantdrive.track_index import best_view, frame_ranges
@@ -222,6 +255,26 @@ class Layers(unittest.TestCase):
         ):
             with self.subTest(invalid=invalid), self.assertRaises(ValueError):
                 compose_layers(self.layers, static_edits=invalid)
+
+    def test_heading_matches_original_view(self):
+        from instantdrive.editor import Transform, match_view_yaw
+
+        view = [1, 4, 0]
+        origin = [9, 4, 1]
+        shifted = [9, -4, 2]
+        initial = Transform((0, -8, 1), 11, False, ((0, 0, 0, 0, 20), (2, 0, 0, 0, 40)))
+        edit = match_view_yaw(initial, view, origin, shifted, 1, 3)
+        self.assertAlmostEqual(edit.yaw, -75)
+        self.assertEqual(edit.offset, initial.offset)
+        self.assertEqual(edit.keys, initial.keys)
+        key = match_view_yaw(initial, view, origin, shifted, 1, 3, keyframe=True)
+        self.assertEqual(key.yaw, initial.yaw)
+        self.assertEqual(key.keys[1], (1, 0, 0, 0, -56))
+        self.assertEqual(key.keys[::2], initial.keys)
+        self.assertAlmostEqual(match_view_yaw(Transform(), view, shifted, origin, 1, 3).yaw, 45)
+        self.assertAlmostEqual(match_view_yaw(Transform(), view, origin, origin, 1, 3).yaw, 0)
+        with self.assertRaises(ValueError):
+            match_view_yaw(Transform(), view, view, origin, 1, 3)
 
     def test_saved_changes_view_and_brush_order(self):
         from instantdrive.layers import read_changes

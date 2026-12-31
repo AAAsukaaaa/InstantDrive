@@ -81,6 +81,43 @@ Each model was rendered at 960 × 640 for cameras 0–2 and 960 × 443 for camer
 
 PSNR values are in dB. All 990 and 995 images, respectively, were training views. Scene 000 has only 47,011 annotated dynamic pixels and no human mask pixels. Scene 066 has 24,345,739 dynamic pixels, with 1,130,031 human mask pixels. The server used a body prior for six people, while all 25 non-rigid tracks on the laptop used deformation fields. The scores measure these complete configurations, including their motion models and point limits.
 
+### Editable 960-pixel scenes
+
+These trials used one RTX 4060 Laptop GPU with 8 GB, an i7-12650H and Windows. The code and schedules are from commit `e73f497`. Each run started from untrained inputs, made 41,400 updates and processed the entire native camera grid from the first step. All runs included `--verify` and the layer export. Each input pixel was visited at least 32 times. The extension was already compiled. Original-view scoring and making videos take additional time.
+
+The two settings are `--profile turbo960` (detail) and `--profile turbo960 --speed-priority` (speed). "Off" reads the prepared Waymo folders. "Hit" reuses decoded frames, initialization data and seed selection. The operating system can cache files for either run. All fitted parameters are new. Single runs vary with scheduling, the display workload and temperature.
+
+| Scene | Mode | Cache | Training s | Model s | Layers s | With reload s | PyTorch reserved MiB | Board peak MiB | Minimum board free MiB |
+| --- | --- | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| 000 | Detail | Off | 52.07 | 61.57 | 62.65 | 63.27 | 3,696 | 6,676 | 1,281 |
+| 000 | Detail | Hit | 52.33 | 57.33 | 58.45 | 59.03 | 3,696 | 6,751 | 1,206 |
+| 000 | Speed | Off | 42.21 | 50.69 | 51.58 | 52.17 | 3,486 | 6,327 | 1,630 |
+| 000 | Speed | Hit | 42.34 | 47.09 | 48.11 | 48.71 | 3,458 | 6,300 | 1,657 |
+| 066 | Detail | Off | 49.37 | 64.43 | 65.71 | 66.29 | 3,578 | 5,932 | 2,025 |
+| 066 | Detail | Hit | 49.86 | 56.41 | 57.75 | 58.26 | 3,578 | 5,878 | 2,079 |
+| 066 | Speed | Off | 40.00 | 52.78 | 53.91 | 54.42 | 3,518 | 5,755 | 2,202 |
+| 066 | Speed | Hit | 40.59 | 46.18 | 48.24 | 48.88 | 3,518 | 5,761 | 2,196 |
+
+Model and layers columns are elapsed times from the training CLI entry through writing the checkpoint and completing the self-contained layer directory respectively. “With reload” uses the desktop launcher's timer. Its verifier preloads CPU libraries and waits for the checkpoint and reference images to close before using CUDA. All eight runs matched the 15 reference images on reload. Board memory was sampled every 250 ms and includes the desktop.
+
+| Scene | Mode | Cache | Static points | Actor points | RGB dB | Static dB | Dynamic dB | Human dB | SSIM-Y |
+| --- | --- | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| 000 | Detail | Off | 1,417,947 | 1,909 | 31.20 | 31.20 | 32.05 | — | 0.91929 |
+| 000 | Detail | Hit | 1,417,588 | 1,909 | 31.17 | 31.17 | 32.14 | — | 0.91912 |
+| 000 | Speed | Off | 1,138,450 | 1,909 | 30.70 | 30.70 | 31.86 | — | 0.91145 |
+| 000 | Speed | Hit | 1,141,802 | 1,909 | 30.74 | 30.74 | 31.88 | — | 0.91175 |
+| 066 | Detail | Off | 482,194 | 140,915 | 34.68 | 35.43 | 28.28 | 26.42 | 0.97600 |
+| 066 | Detail | Hit | 491,023 | 140,915 | 34.65 | 35.40 | 28.30 | 26.37 | 0.97609 |
+| 066 | Speed | Off | 324,936 | 140,915 | 34.22 | 34.92 | 28.08 | 26.29 | 0.97196 |
+| 066 | Speed | Hit | 326,628 | 140,915 | 34.29 | 35.04 | 27.94 | 26.18 | 0.97207 |
+
+The same evaluator re-rendered the saved server models at the same grid. Its RGB, static, dynamic and human scores were 31.60, 31.60, 29.24 and undefined on 000 and 34.55, 35.93, 26.28 and 23.40 dB on 066. SSIM-Y was 0.93400 and 0.98236. The 4090 used different model capacities, a 649-step reduced-resolution warm-up and more two-view updates. Six actors in 066 used the optional SMPL prior on the server. No such prior was used for these laptop fits.
+
+- On 000, the dynamic mask contains only 47,011 pixels across 16 of the 990 views. There are no labeled human pixels. On 066, 24,345,739 dynamic and 1,130,031 human pixels were evaluated over 995 views. All results measure fitted cameras. Pixels behind occlusions or under a displaced camera have no reference in these scores.
+- Use `render --camera 0 1 2 3 4 --width 960 --evaluate ROOT --detailed-metrics --no-video` with a checkpoint and a fresh output folder. Static PSNR excludes the remapped dynamic mask. Human PSNR uses the human mask when available. SSIM-Y averages all valid 11 × 11 luminance windows with Gaussian σ = 1.5, omitting five border pixels. The per-frame and pooled metrics agreed with an independent evaluation on both off-cache detail runs.
+- `train.json` records decoded camera bytes, native-pixel coverage and completed update counts. The target images occupied 1,019.3 and 1,035.6 MiB on the GPU after reversible packing, verified byte for byte on all views. Color and motion parameters in the exported layers were retained. Reassembling all eight directories recovered all 20 model tensors exactly, including appearance and trajectory data. `dynamic.ply` is a preview of one frame. For editing, retain the [complete layer directory](editing.zh-CN.md).
+- Editing and optional local road estimates are separate operations and are excluded from accuracy and timing measurements. The 066 model retained 70 tracks. Fifteen other tracks had insufficient evidence for initialization. One retained car had only three points, so even its largest measured channel change on removal across 20 views was just 3/255.
+
 ## Measurement protocol
 
 - `training_sec` measures the synchronized update loop including densification and finalization. `wall_sec` starts at the CLI entry point, before data and model imports, and stops after the checkpoint is written. It includes scene reading, calibration, projection, seeding, initialization, training and export. The prepared inputs may be in the OS file cache. Preprocessing raw Waymo records, first-time extension compilation, post-save comparisons, video encoding and metric evaluation are outside the reported reconstruction interval.

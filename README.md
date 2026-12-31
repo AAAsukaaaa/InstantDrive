@@ -81,6 +81,7 @@ Use `turbo960` to fit all five cameras at native width for 41,400 optimizer upda
 python -m instantdrive train --data /datasets/waymo_processed --scene 066 --profile turbo960 -o outputs/066_turbo --verify
 python -m instantdrive verify outputs/066_turbo
 python -m instantdrive edit outputs/066_turbo/layers --actor 52 --camera 0 --frame 0
+python -m instantdrive export-motion outputs/066_turbo/layers --frames 0 55 144 --only 52 -o outputs/motion52
 ```
 
 The desktop editor uses Tk, Pillow and the CUDA renderer. Pick a track to change its translation, heading or visibility. Add keyframes to animate local changes to its trajectory. Right-click to brush the static world. Switch to the selected-object view to brush only that actor in local coordinates. **Ctrl+S** saves a copy, a replayable changes file and a new editable layer directory. **Ctrl+Shift+S** saves only the JSON. To keep adjusting the same edit, open the original layers and press **Ctrl+O**, or use `edit <layers> --changes <json>`. A vehicle can permanently obscure the background. Moving it may reveal missing or contaminated geometry.
@@ -93,9 +94,13 @@ python -m instantdrive compose outputs/layers066 --move 52 0 -1.65 0 --yaw 52 -1
 python -m instantdrive render outputs/changed --images --no-video --frames 0 --camera 0 -o outputs/preview
 ```
 
+Use `export-motion` to write a fresh folder of world-space Gaussian PLY files, with track ranges in `sequence.json`. Omit `--only` to include every active actor. Omit `--frames` for the whole sequence, which may use several GB. You can supply an editor `--changes` file. The sequence stores snapshots. To propagate changes to future frames, edit the source layers.
+
 Keep the entire layer directory. `static.ply` is in world coordinates and `actors/*.ply` are in object coordinates. `actors/*.json` contain poses and visibility. `dynamic.ply` is a world-space snapshot of one frame. Recomposition uses the local files, temporal color, motion, sky, cameras and SH layout. See the [editing guide in Chinese](docs/editing.zh-CN.md) and [representation details](docs/architecture.md#editable-checkpoints). When layers are enabled, `train.json` reports `wall_with_layers_sec` in addition to training and checkpoint time. Optional accelerated gzip decoding is available with `python -m pip install --no-build-isolation -e ".[gzip]"`.
 
 ### Full-width training on 8 GB cards
+
+For 960-pixel editable reconstruction, `turbo960` took 52.07 s and 49.37 s for training on 000 and 066. With input caching off, independent layers were ready at 62.65 s and 65.71 s. With a cache hit the layer times were 58.45 s and 57.75 s. Using `--speed-priority` brought the off-cache times through layer export to 51.58 s and 53.91 s. See the [full measurements and quality comparison](docs/benchmarks.md#editable-960-pixel-scenes).
 
 On the RTX 4060 Laptop GPU, `fast960` took 57.82 s on scene 000 and 57.62 s on scene 066 from CLI startup through saving, with input caching off. Peak sampled board usage was 5,618 and 4,740 MiB. RGB PSNR was 1.07 and 0.93 dB below the server runs on the same output grid. The slower `quality8` preset narrowed those gaps to 0.27 and 0.19 dB. See [960-pixel results](docs/benchmarks.md#960-pixels-on-the-rtx-4060-laptop-gpu) for the full comparison.
 

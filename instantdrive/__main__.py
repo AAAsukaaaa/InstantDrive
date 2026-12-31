@@ -11,17 +11,18 @@ from time import perf_counter
 from .profiles import PROFILES, configure
 
 
-def _editing(cmd):
-    group = cmd.add_mutually_exclusive_group()
-    group.add_argument("--static-only", action="store_true", help="Hide all tracked actors")
-    group.add_argument("--dynamic-only", action="store_true", help="All active actors over black")
+def _editing(cmd, *, motion=False):
+    group = cmd if motion else cmd.add_mutually_exclusive_group()
+    if not motion:
+        group.add_argument("--static-only", action="store_true", help="Hide all tracked actors")
+        group.add_argument("--dynamic-only", action="store_true", help="All active actors over black")
+        cmd.add_argument("--static-edits", type=Path, help="JSON brush operations on the static Gaussians")
     group.add_argument(
-        "--only", type=int, nargs="+", default=[], metavar="ID", help="Selected actors over black"
+        "--only", type=int, nargs="+", default=[], metavar="ID", help="Include only these actor IDs"
     )
     cmd.add_argument(
         "--changes", type=Path, help="Apply a changes.json from the editor to its input layers"
     )
-    cmd.add_argument("--static-edits", type=Path, help="JSON brush operations on the static Gaussians")
     cmd.add_argument("--hide", type=int, nargs="+", default=[], metavar="ID")
     cmd.add_argument(
         "--move",
@@ -45,6 +46,7 @@ def _changes(args):
     return {
         k: getattr(args, k)
         for k in ("static_only", "dynamic_only", "only", "hide", "move", "yaw", "static_edits", "changes")
+        if hasattr(args, k)
     }
 
 
@@ -93,6 +95,15 @@ def parser():
     split.add_argument("model", type=Path, help="model.pt or run directory")
     split.add_argument("--output", "-o", type=Path, required=True, help="New layer folder")
     split.add_argument("--frame", type=int, help="Timestamp for the dynamic.ply preview")
+    motion = commands.add_parser(
+        "export-motion", help="Bake dynamic world-space 3DGS PLY files and a per-frame track index"
+    )
+    motion.add_argument("model", type=Path, help="Layer folder or layers.json")
+    motion.add_argument("--output", "-o", type=Path, required=True, help="New sequence folder")
+    motion.add_argument(
+        "--frames", type=int, nargs="+", help="Zero-based frames (default all, may use several GB)"
+    )
+    _editing(motion, motion=True)
     edit = commands.add_parser("edit", help="Open a local CUDA preview and edit tracks interactively")
     edit.add_argument("model", type=Path, help="Layer folder or layers.json")
     edit.add_argument("--output", "-o", type=Path, help="Parent folder for new scene copies")
@@ -156,6 +167,11 @@ def main():
         from .layers import export_layers
 
         export_layers(args.model, args.output, args.frame)
+        return
+    if args.command == "export-motion":
+        from .layers import export_motion
+
+        export_motion(args.model, args.output, args.frames, **_changes(args))
         return
     if args.command == "estimate-road":
         from .road import estimate

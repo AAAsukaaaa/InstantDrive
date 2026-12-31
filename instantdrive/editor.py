@@ -27,6 +27,30 @@ from .static_edits import EDIT_FIELDS, brush, operation, pick_static
 from .track_index import best_view
 
 
+def match_view_yaw(transform, center, original, moved, frame, frames, *, keyframe=False):
+    """Rotate about world Z so one selected camera sees the same horizontal bearing.
+
+    Compute the angle between rays, independent of sensor roll. This changes
+    the object's heading in the scene. It cannot recover unobserved surfaces.
+    """
+    delta = np.asarray([original, moved], dtype=np.float64) - np.asarray(center, dtype=np.float64)
+    if delta.shape != (2, 3) or not np.isfinite(delta).all() or not 0 <= frame < frames:
+        raise ValueError("Invalid camera center, actor position, or frame")
+    rays = delta[:, :2]
+    if np.any(np.linalg.norm(rays, axis=1) < 0.05):
+        raise ValueError("Actor is too close to the camera's vertical axis")
+    (x0, y0), (x1, y1) = rays
+    heading = float(np.degrees(np.arctan2(x0 * y1 - y0 * x1, x0 * x1 + y0 * y1)))
+    extra = motion_curve(transform.keys, frames)[frame] if transform.keys else np.zeros(4)
+    # The key and trajectory headings add together. Replace exactly one of them.
+    yaw = (heading - (transform.yaw if keyframe else float(extra[3])) + 180) % 360 - 180
+    if not keyframe:
+        return replace(transform, yaw=yaw)
+    keys = [k for k in transform.keys if k[0] != frame]
+    keys.append((frame, *extra[:3].tolist(), yaw))
+    return replace(transform, keys=tuple(sorted(keys)))
+
+
 class LiveScene:
     """All changes are relative to a frozen copy of the loaded trajectories."""
 
@@ -104,6 +128,26 @@ class LiveScene:
             return None
         edit = self.brushes.pop()
         self._apply_brushes(self.brushes)
+        return edit
+
+    def align_heading(self, track_id, frame, camera, *, keyframe=False):
+        t = self.model["tensors"]
+        j = self.ids.index(track_id)
+        frames = self.model["frames"]
+        if not (0 <= frame < frames and 0 <= camera < len(self.model["cameras"])):
+            raise ValueError("Camera or frame outside scene")
+        if not self.timeline[frame, j]:
+            raise ValueError("Choose a frame where the track exists")
+        edit = match_view_yaw(
+            self.edits.get(track_id, self.initial[track_id]),
+            t["center"][frame * 5 + camera].numpy(),
+            t["poses"][frame, j, :3, 3].numpy(),
+            self.poses[frame, j, :3, 3].numpy(),
+            frame,
+            frames,
+            keyframe=keyframe,
+        )
+        self.set(track_id, edit)
         return edit
 
     def actor_anchor(self, frame, camera, track_id, x, y):
@@ -445,7 +489,7 @@ class Editor:
         button(keybar, "删点", self.remove_key).pack(side="left")
         label(side, "", self.accent, 9, textvariable=self.key_info).pack(fill="x")
         for i, (name, limit, step) in enumerate(
-            (("X   前后", 15, 0.05), ("Y   左右", 10, 0.05), ("Z   高度", 4, 0.05), ("朝向", 180, 1))
+            (("X   前后", 15, 0.05), ("Y   左右", 10, 0.05), ("Z   高度", 4, 0.05), ("朝向", 180, 0.1))
         ):
             line = tk.Frame(side, bg=self.panel)
             line.pack(fill="x", pady=(5, 0))
@@ -470,7 +514,8 @@ class Editor:
             ).pack(fill="x", pady=(4, 6))
         actions = tk.Frame(side, bg=self.panel)
         actions.pack(fill="x", pady=(10, 4))
-        button(actions, "还原目标", self.reset_track).pack(side="left")
+        button(actions, "保持观察角", self.align_heading).pack(side="left")
+        button(actions, "还原目标", self.reset_track).pack(side="left", padx=4)
         button(actions, "还原全部", self.reset_all).pack(side="right")
         label(
             side,
@@ -553,6 +598,22 @@ class Editor:
         self.locked = False
         self.readouts()
         self.queue()
+
+    def align_heading(self):
+        from tkinter import messagebox
+
+        if self.playing:
+            self.toggle()
+        try:
+            self.scene.align_heading(
+                self.track_id, self.frame.get(), self.camera.get(), keyframe=self.key_mode.get()
+            )
+        except ValueError as exc:
+            messagebox.showerror("请先定位目标并选择有效帧", str(exc), parent=self.root)
+            return
+        if self.mode.get() in ("source", "static"):
+            self.mode.set("all")
+        self.select()
 
     def locate(self):
         best = self.scene.best_view(self.track_id)
@@ -746,7 +807,7 @@ class Editor:
 
     def readouts(self):
         for i, v in enumerate(self.values):
-            self.numbers[i].set(f"{v.get():+.2f} m" if i < 3 else f"{v.get():+.0f}°")
+            self.numbers[i].set(f"{v.get():+.2f} m" if i < 3 else f"{v.get():+.2f}°")
 
     def apply(self, *_):
         if self.locked:

@@ -100,15 +100,19 @@ $Run = 'outputs\066_turbo'
 python -m instantdrive train --data $Data --scene 066 --profile turbo960 -o $Run --verify
 python -m instantdrive verify $Run
 python -m instantdrive edit "$Run\layers" --actor 52 --camera 0 --frame 0
+python -m instantdrive export-motion "$Run\layers" --frames 0 55 144 --only 52 -o outputs\motion52
 ```
 
 - 在“合成”视图左击目标编号，调整位置、朝向、可见性，或设置关键帧。右键可以移动、改色或隐藏静态区域。在“所选”视图中右键可单独编辑目标上的高斯。Ctrl+S 保存独立副本。Ctrl+Shift+S 只保存操作记录。用同一份原始图层重新打开编辑器，按 Ctrl+O 恢复记录，也可在 `edit` 命令后加 `--changes <json>`。
 - `layers/static.ply` 是静态背景。`layers/actors/` 按真实 ID 保存局部高斯、轨迹和时变参数。`layers/dynamic.ply` 是单帧动态快照。保留 `layers.json` 和 `environment.pt` 用于重新合成与渲染。参见[分层编辑指南](docs/editing.zh-CN.md)。
+- `export-motion` 按帧保存世界坐标下的动态高斯序列和 `sequence.json` 索引。去掉 `--only` 导出所有有效实例，去掉 `--frames` 导出整段，可能占用数 GB。支持加载 `--changes` 操作记录。
 - 其他档位用 `--layers` 启用分层。只需检查点时用 `--no-layers`。`wall_with_layers_sec` 记录从命令初始化到分层写完的时间。使用 `--verify` 时也包含参考图生成，独立校验和视频导出另计。
 - `turbo960` 启动至少需要 5,100 MiB 可用显存。轨迹不超过 8 条且目标高斯少于 32,000 时采用静态场景的训练安排。此时若可用显存低于 5,500 MiB，会调低背景点数预算。所有 41,400 次更新保持原生 960 像素训练宽度，训练步数不按时间截断。它调整了高阶球谐和结构损失的更新频率，局部质量与 `quality8` 或服务器配置可能有差异。
 - 对压缩的激光雷达文件，可额外安装 `python -m pip install --no-build-isolation -e ".[gzip]"` 加速解压，未安装时使用 Python 的 gzip。
 
 ### 其他 960 像素配置
+
+本机 4060 需要完整五路图像、41,400 步和可编辑高斯层时，建议 `--profile turbo960`。000、066 训练分别用时 52.07、49.37 秒。无输入缓存时从启动到分层写完为 62.65、65.71 秒，复用缓存时为 58.45、57.75 秒。加 `--speed-priority` 后无输入缓存也能在 51.58、53.91 秒写完分层。首次编译另计。详见[两档速度、显存及画质实测](docs/benchmarks.md#editable-960-pixel-scenes)。
 
 在 RTX 4060 Laptop 8 GB 实测中，关闭输入缓存的 `fast960` 在 000 和 066 上从启动到保存分别用时 57.82 秒和 57.62 秒，整卡显存峰值为 5,618 MiB 和 4,740 MiB。两场景的原视角整图 PSNR 比服务器低 1.07 和 0.93 dB。高画质档将差距缩小到 0.27 和 0.19 dB。详见[统一 960 像素评估结果](docs/benchmarks.md#960-pixels-on-the-rtx-4060-laptop-gpu)。
 

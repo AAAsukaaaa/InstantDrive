@@ -503,6 +503,48 @@ def compose_layers(
     return state
 
 
+def export_motion(path, output, frames=None, *, only=(), hide=(), changes=None, move=(), yaw=()):
+    """Bake active actors to a new world-space PLY sequence on CPU, loading layers once."""
+    output = Path(output).expanduser().resolve()
+    if output.exists():
+        raise FileExistsError(f"Choose a new sequence folder, {output} already exists")
+    state = compose_layers(
+        path, dynamic_only=not only, only=only, hide=hide, changes=changes, move=move, yaw=yaw
+    )
+    count = state["frames"]
+    selected = list(range(count) if frames is None else frames)
+    if not selected or any(type(i) is not int or not 0 <= i < count for i in selected):
+        raise ValueError(f"Expected one or more frame numbers from 0 to {count - 1}")
+    if len(set(selected)) != len(selected):
+        raise ValueError("Duplicate frame in sequence")
+    digits = max(3, len(str(count - 1)))
+    index = {
+        "format": "instantdrive-motion-1",
+        "scene": state["scene"],
+        "scene_frames": count,
+        "space": "world",
+        "units": "metres",
+        "quaternion": "wxyz",
+        "tracks": [
+            {k: track[k] for k in ("id", "kind", "node")}
+            for j, track in enumerate(state["tracks"])
+            if state["tensors"]["valid"][selected, j].any()
+        ],
+        "frames": [],
+    }
+    output.parent.mkdir(exist_ok=True, parents=True)
+    with tempfile.TemporaryDirectory(dir=output.parent, prefix=".motion-") as tmp:
+        root = Path(tmp) / "sequence"
+        root.mkdir()
+        for frame in sorted(selected):
+            record = bake_dynamic(state, root / f"{frame:0{digits}d}.ply", frame)
+            index["frames"].append(record)
+        write_json(root / "sequence.json", index)
+        root.rename(output)
+    print(f"Saved {len(selected)} dynamic frames to {output}")
+    return index
+
+
 def save_composition(state, output, frame=None):
     output = Path(output).expanduser().resolve()
     output.mkdir(parents=True, exist_ok=False)
