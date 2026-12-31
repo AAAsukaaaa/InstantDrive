@@ -2,7 +2,9 @@
 
 These are individual runs on two prepared Waymo sequences. Scene IDs are local preprocessing indices. Reproducing the numbers requires the same frames, tracks, calibrations and masks. They are not performance guarantees.
 
-## Linux server
+## Original Linux server reference (v0.1.0)
+
+These historical runs at `9a69844` used the default 649-update half-resolution warmup. For a new run at 960 pixels from the first update, use `--profile quality --full-resolution`.
 
 Each scene used one NVIDIA GeForce RTX 4090. The server reported 49,140 MiB per board, driver 580.76.05, Ubuntu 20.04, GCC 12.5, Python 3.11.18, PyTorch 2.7.0+cu128, CUDA Toolkit 12.8.1, NumPy 1.26.4, SciPy 1.13.1 and OpenCV headless 4.11.0. The two jobs ran concurrently on different boards. The installed wheel was invoked outside the source directory. The extension was already built.
 
@@ -15,7 +17,20 @@ Both used `quality`, seed 0, five cameras and a 960-pixel training width. Scene 
 
 `train.json` also reported peak PyTorch reservations of 7,756 MiB for 000 and 6,372 MiB for 066. CUDA driver buffers are separate. The high-capacity server configuration is not an 8 GB preset.
 
-## Windows laptop
+## Warm input cache on the RTX 4060 Laptop GPU
+
+The following measurements use the editable `turbo960` implementation at `6262a4b`. All four runs started fresh optimizers with previously prepared, verified inputs. They used the complete five-camera grid at width 960 for all 41,400 updates. This machine did not use an SMPL template. These are single runs. Whole-board peaks include the desktop.
+
+| Scene | Mode | Training s | Through model s | Through layers s | With reload s | Board peak MiB | PSNR dB | Static dB | Dynamic dB | Human dB | SSIM Y |
+| --- | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| 000 | Standard | 52.96 | 58.97 | 59.44 | 60.46 | 6,699 | 31.11 | 31.11 | 32.11 | — | 0.91885 |
+| 000 | Speed priority | 42.12 | 46.83 | 47.21 | 48.12 | 6,348 | 30.78 | 30.78 | 31.85 | — | 0.91166 |
+| 066 | Standard | 50.51 | 55.84 | 56.86 | 57.41 | 6,010 | 34.74 | 35.53 | 28.23 | 26.36 | 0.97625 |
+| 066 | Speed priority | 40.19 | 45.22 | 46.18 | 46.73 | 5,674 | 34.37 | 35.08 | 28.14 | 26.18 | 0.97264 |
+
+These are cumulative times except for the training column. The Windows launcher preloaded the independent verifier, which could overlap layer export. First compilation, cache creation, rendering all training views, video encoding and per-frame PLY baking are separate costs. The background and instance budgets differ from the server `quality` profile. Compare across profiles only with that context. The detailed tables below retain earlier runs, including runs without an input cache.
+
+## Earlier Windows laptop measurements
 
 The Windows test was run natively on Windows 11 x64 with an RTX 4060 Laptop GPU (8,188 MiB reported by NVIDIA), a Core i7-12650H, 32 GB RAM, driver 621.47, MSVC 14.38, Python 3.11, PyTorch 2.7.0+cu128 and CUDA 12.8.1. A clean extension build took 70.49 s and is reused across runs. Training was run below normal CPU priority. The processor decoded eight input frames concurrently.
 

@@ -1,12 +1,24 @@
 # 静态背景、动态目标和轨迹编辑
 
+[部署和训练](deployment.zh-CN.md) · [English](editing.md) · [可重放的车辆变道示例](../examples/vehicle_066.json)
+
+完成本教程后，应能选择一个实例、独立查看背景、修改车辆运动、按帧导出动态高斯，并在另一台机器复现编辑。命令从仓库根目录执行。示例要求输入轨迹 ID 与当前数据一致。所有写入命令都使用新目录。
+
+| 我手上的文件 | 从这里开始 |
+| --- | --- |
+| 只有预处理数据 | 先用 `train --layers` 训练，详见[部署教程](deployment.zh-CN.md) |
+| 有 `model.pt` | 用 `export-layers` 拆分，旧版检查点也可以直接试 |
+| 有整个 `layers/` | 有桌面时用 `edit`，无桌面时用 `render`、`compose` 或 `export-motion` |
+| 只有单独的 `dynamic.ply` | 它是一个时刻的快照。找回源图层后才能修改整条运动轨迹 |
+
 ## 打开一个场景
 
 在项目根目录运行命令。以下示例用 Waymo 066 的轨迹 52。其他数据的 ID 和有效时间段以自己的 `layers.json` 和轨迹表为准。
 
 ```powershell
-python -m instantdrive train --data D:\workspace\dataset\waymo_processed --scene 066 --profile turbo960 -o outputs\scene066 --verify
-python -m instantdrive edit outputs\scene066\layers --actor 52 --camera 0 --frame 0
+python -m instantdrive train --data D:\datasets\waymo_processed --scene 066 --profile turbo960 -o outputs\scene066 --verify
+python -m instantdrive verify outputs\scene066
+python -m instantdrive edit outputs\scene066\layers --actor 52 --camera 0 --frame 144
 ```
 
 `turbo960` 默认保存可独立编辑的图层。其他档位在训练命令加 `--layers` 即可，`--no-layers` 可以关闭。已训练的 InstantDrive 检查点无需重训。以下命令从旧模型生成一个新的文件夹。
@@ -22,6 +34,14 @@ python -m instantdrive export-layers outputs\old_run -o outputs\old_layers --fra
 打开 `layers/actors.csv`，按 `kind` 筛选车辆、行人或骑行者。每行的 `id` 与编辑器一致。`frame_ranges` 用首末帧都包含的区间记录轨迹，多个区间之间有空格。例如 `10..28 35..46` 表示 29 至 34 帧没有轨迹。`enabled` 决定是否显示整个目标，隐藏后仍保留原始有效区间。
 
 `preview_frame` 和 `preview_camera` 给出目标中心投进画面、距离较近的观察点。实际画面可能有遮挡。中心未落在任何相机画幅时，两列留空。索引只供查询，编辑实例请改对应的 PLY 或轨迹，重新导出时会刷新清单。旧版分层文件夹可以直接继续使用。
+
+本次 000 只有 54 号车一条动态轨迹，在第 166 至 197 帧有效。第 0 帧的动态层为空。066 第 144 帧的前车为 52 号。可按下面的方式查询自己的序列。
+
+```powershell
+$L = 'outputs/scene066/layers'
+Import-Csv "$L/actors.csv" | Select-Object id,kind,points,frame_ranges,preview_camera,preview_frame
+python -m instantdrive edit $L --actor 52 --frame 144 --camera 0
+```
 
 ## 在预览窗口里编辑
 
@@ -52,6 +72,24 @@ python -m instantdrive edit "$Run\layers" --changes $Log.FullName
 ```
 
 同一场景重新训练后高斯中心和顺序可能变化，尤其要保留笔刷记录对应的原始图层。场景 ID、时间范围和目标 ID 会检查，软件无法仅凭场景编号区分同一段数据的不同训练。Ctrl+S 生成的完整副本已经应用操作，继续编辑这个副本时直接打开它的 `layers` 即可。
+
+## 服务器无桌面时复现一次编辑
+
+以下为 Bash 示例。`L` 指向完整图层目录，`E` 指向导出位置。[随仓库的 JSON](../examples/vehicle_066.json) 使 52 号车在第 110 至 134 帧向世界 Y 轴负方向移动 0.85 米，同时转向 −4°，保持到第 154 帧，在第 178 帧复原。这是演示轨迹，未检查车道边界或交通规则。
+
+```bash
+L=outputs/066-quality/layers
+E="outputs/edit_$(date +%Y%m%d_%H%M%S)"
+J=examples/vehicle_066.json
+python -m instantdrive render "$L" --camera 0 --frames 110 144 178 --images --no-video -o "$E/original"
+python -m instantdrive render "$L" --changes "$J" --camera 0 --frames 110 144 178 --images --no-video -o "$E/preview"
+python -m instantdrive compose "$L" --changes "$J" --frame 144 -o "$E/copy"
+python -m instantdrive export-layers "$E/copy" --frame 144 -o "$E/copy/layers"
+python -m instantdrive render "$E/copy" --camera 0 --frames 110 144 178 --images --no-video -o "$E/reload"
+python -m instantdrive export-motion "$L" --changes "$J" --frames 110 144 178 --only 52 -o "$E/baked"
+```
+
+检查 `original/144_0.png` 和 `preview/144_0.png`。车辆应发生位移。`preview` 与 `reload` 应一致，第 110、178 帧车辆回到原始姿态。`copy/model.pt` 已包含轨迹改动。`copy/layers` 能继续编辑。`baked/144.ply` 只包含这个时刻的目标，点区间见 `baked/sequence.json`。
 
 ## 无界面操作
 
@@ -85,7 +123,7 @@ python -m instantdrive export-layers outputs\changed -o outputs\changed\layers -
 ```
 
 ```powershell
-python -m instantdrive compose $L --changes motion.json -o outputs\motion
+python -m instantdrive compose $L --changes motion.json -o outputs\motion_copy
 ```
 
 ## 按帧导出世界坐标下的动态层
@@ -95,7 +133,7 @@ python -m instantdrive compose $L --changes motion.json -o outputs\motion
 ```powershell
 python -m instantdrive export-motion outputs/scene066/layers --frames 0 55 144 -o outputs/motion
 python -m instantdrive export-motion outputs/scene066/layers --frames 144 --only 52 --move 52 0 -0.85 0 -o outputs/car52
-python -m instantdrive export-motion outputs/scene066/layers --changes outputs/edit/changes.json --only 52 -o outputs/edited_track
+python -m instantdrive export-motion outputs/scene066/layers --changes examples/vehicle_066.json --only 52 -o outputs/edited_track
 ```
 
 - 训练时默认保存一份静态层和所有实例的可编辑源文件。每帧一个世界坐标 PLY 的批量导出是可选的额外操作，耗时另计。它最多缓存 128 MiB 的重复顶点和姿态相关数据。
@@ -131,7 +169,7 @@ python -m instantdrive export-motion outputs/scene066/layers --changes outputs/e
 如果经常要移动、隐藏车辆，可在一次新的训练里试用 `--max-actor-scale 0.65`。这条命令给每个动态高斯的三条主轴分别设置 0.65 米的标准差上限。上限只直接作用于动态高斯的尺度，车辆轨迹和静态点仍参与联合优化，迭代次数保持不变。
 
 ```powershell
-python -m instantdrive train --data D:/workspace/dataset/waymo_processed --scene 066 --profile turbo960 --max-actor-scale 0.65 -o outputs/bounded066 --verify
+python -m instantdrive train --data D:/datasets/waymo_processed --scene 066 --profile turbo960 --max-actor-scale 0.65 -o outputs/bounded066 --verify
 ```
 
 不传参数时沿用各档位原来的设置。传入时可选 0.001 到 1000 米，覆盖档位中的动态点上限。程序在初始化和每次适用的 CUDA 优化器更新中约束目标点，最后核查实际最大值，在 `train.json` 中记录 `actor_scale_override_m` 与 `max_actor_scale_m`。上限太小会削弱稀疏物体的表面覆盖，建议先在副本中试调再重训。
@@ -167,3 +205,25 @@ python -m instantdrive edit outputs\road066\layers --actor 52 --frame 0
 ```
 
 该操作假设局部路面近似平面，并从已重建的邻域推算纹理。`estimate.json` 记录估计范围和高斯数量，`surface.ply` 保存新增的表面。没有采集到的纹理、车底阴影、标线和其他被遮挡物体可能与真实场景不同。陡坡、立体路口和行人不适合这项操作。重建测评只使用原模型。
+## 在服务器与本机之间传递
+
+在服务器生成图层后，可在 Windows PowerShell 中使用已有 SSH 别名下载。先把 `my-server` 和远端目录改为实际值，目标目录应尚不存在。需要有权使用其中的模型和数据。不要把完整图层或源数据提交到公开仓库。
+
+```powershell
+$Dest = 'outputs/066-from-server'
+if (Test-Path $Dest) { throw 'Choose a new destination.' }
+New-Item -ItemType Directory -Path $Dest | Out-Null
+scp -r my-server:/path/to/InstantDrive/outputs/066-quality/layers "$Dest/"
+if ($LASTEXITCODE) { throw 'Transfer failed' }
+python -m instantdrive edit "$Dest/layers" --actor 52 --frame 144 --camera 0
+```
+
+如果服务器仍保留同一份输入，只需把新保存的操作记录传回服务器，再在相同源图层上执行 `compose --changes`。若已直接修改 PLY、轨迹或其他附属文件，请传回完整的副本。跨机器转移应保留相对路径与所有二进制文件，建议核对哈希。
+
+## 如何验收编辑
+
+1. 分别渲染原始场景、仅静态、仅动态、仅选中目标。目标应在轨迹有效帧出现，遮挡关系以合成画面为准。
+2. 只改一辆车时，在同一帧比较改动前后的静态层。没有执行路面补点或静态笔刷时，静态层应保持一致。原车位置可能残留背景上的颜色。
+3. 在选定帧前后、不同相机与侧向偏移视角复查。车辆底部、细长高斯、遮挡后的行人和补入的路面应重点观察。
+4. 把 `changes.json` 在原图层上重放，再读回完整副本。比较同一帧的 PNG。`verify` 专用于训练时保存的参考图，编辑过的副本应与编辑预览比较。
+5. 若保存后车辆移动两次，检查是否对已修改的副本再次应用了同一条记录。若目标消失，检查 `enabled`、逐帧 `visible`、相机、帧号和遮挡。

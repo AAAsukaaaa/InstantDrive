@@ -1,5 +1,11 @@
 # How the model works
 
+## Resolution schedule and build
+
+`train --full-resolution` keeps the profile width for every optimizer update by removing the lower-resolution schedule. The original `quality` and `quality8` defaults retain the first 649 reduced-width updates for compatibility. `fast960` and `turbo960` have no reduced-width phase. When the schedule has no warmup, training checks that all input views reach the native loss grid. The `pixel_sampling` fields count image samples, including both views in paired updates. The optimizer count is `updates_verified`.
+
+The CLI can precompile the target architecture with `build --arch 8.9`. Optimizer and schedule parsing defer native module loading. Calls that use the CUDA renderer and training state still require a device.
+
 ## A joint update
 
 The Python entry point resolves the scene and chooses a resource profile. Image decoding, undistortion, box assignment and LiDAR projection happen on the CPU. The CUDA backend then fits one set of parameters from a common sequence of camera observations. There is no static pretraining checkpoint to exchange between repositories.
