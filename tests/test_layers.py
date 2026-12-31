@@ -87,6 +87,33 @@ class Layers(unittest.TestCase):
         self.manifest = self.layers / "layers.json"
         self.info = json.loads(self.manifest.read_text(encoding="utf8"))
 
+    def test_motion_cache_matches_rotations_and_skips_singletons(self):
+        from scipy.spatial.transform import Rotation
+
+        from instantdrive.layer_motion import motion_cache
+
+        state = scene()
+        t = state["tensors"]
+        rng = np.random.default_rng(703)
+        poses = Rotation.random(4, random_state=rng)
+        t["poses"][:, 0, :3, :3] = torch.from_numpy(poses.as_matrix())
+        local = rng.normal(size=(17, 4)).astype(np.float32)
+        t["rotation"][:17] = torch.from_numpy(local)
+        cache = motion_cache(state, [0, 1])
+        self.assertEqual(list(cache), [0])
+        self.assertFalse(motion_cache(state, [0, 1], max_bytes=1))
+        baseline = cache[0][0].copy()
+        for f in (1, 0, 3, 1):
+            expected = Rotation.from_matrix(t["poses"][f, 0, :3, :3].numpy()) * Rotation.from_quat(
+                local[:, [1, 2, 3, 0]]
+            )
+            actual = world_layer(state, 0, f, cache)
+            np.testing.assert_allclose(
+                actual[:, 58:62], expected.as_quat()[:, [3, 0, 1, 2]], rtol=1e-6, atol=1e-7
+            )
+            np.testing.assert_array_equal(actual, world_layer(state, 0, f))
+        np.testing.assert_array_equal(cache[0][0], baseline)
+
     def test_world_motion_export(self):
         out = self.root / "motion"
         index = export_motion(self.layers, out)

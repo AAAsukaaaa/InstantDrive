@@ -53,15 +53,49 @@ def local_positions(state, actor, frame):
     return xyz
 
 
-def world_layer(state, actor, frame):
+def _unit_wxyz(data):
+    # Local Gaussian rotations are not constrained to unit length during Adam.
+    # Normalize once per track, in float64, just as scipy Rotation.from_quat.
+    q = data[:, 58:62].astype(np.float64)
+    length = np.sqrt(np.einsum("ij,ij->i", q, q))
+    if not np.all(length > 0):
+        raise ValueError("Zero quaternion in dynamic layer")
+    return q / length[:, None]
+
+
+def motion_cache(state, frames, max_bytes=128 << 20):
+    """Share immutable attributes across frames without caching the sequence."""
+    if len(frames) < 2:
+        return {}
+    offsets = state["offsets"]
+    repeated = state["tensors"]["valid"][frames].sum(0).numpy() > 1
+    cache = {}
+    for j in np.flatnonzero(repeated):
+        left, right = offsets[j : j + 2]
+        size = (right - left) * (ply.WIDTH * 4 + 4 * 8)
+        if size <= max_bytes:
+            rows = ply.vertices(state["tensors"], left, right)
+            cache[int(j)] = rows, _unit_wxyz(rows)
+            max_bytes -= size
+    return cache
+
+
+def world_layer(state, actor, frame, cache=None):
     tensors = state["tensors"]
     left, right = state["offsets"][actor : actor + 2]
-    data = ply.vertices(tensors, left, right)
+    if cache is not None and actor in cache:
+        source, local = cache[actor]
+        data = source.copy()
+    else:
+        data = ply.vertices(tensors, left, right)
+        local = _unit_wxyz(data)
     pose = tensors["poses"][frame, actor].numpy()
     data[:, :3] = local_positions(state, actor, frame) @ pose[:3, :3].T + pose[:3, 3]
-    local = Rotation.from_quat(data[:, [59, 60, 61, 58]])
-    rot = Rotation.from_matrix(pose[:3, :3]) * local
-    data[:, 58:62] = rot.as_quat()[:, [3, 0, 1, 2]]
+    # Left multiplication by this frame's object rotation is a single
+    # Hamilton product matrix for every quaternion of the same actor.
+    x, y, z, w = Rotation.from_matrix(pose[:3, :3]).as_quat()
+    rotation = np.array([[w, -x, -y, -z], [x, w, -z, y], [y, z, w, -x], [z, -y, x, w]])
+    data[:, 58:62] = local @ rotation.T
     # Residuals are in linear combination with the view-dependent SH color.
     # Bake only the view-independent offset. SH directions use the world axes.
     if "temporal_rgb" in tensors:
@@ -74,7 +108,7 @@ def world_layer(state, actor, frame):
     return data
 
 
-def bake_dynamic(state, path, frame):
+def bake_dynamic(state, path, frame, cache=None):
     """Concatenated world-space layer plus an index of the active track ranges."""
     if not 0 <= frame < state["frames"]:
         raise ValueError("Frame outside scene")
@@ -85,5 +119,5 @@ def bake_dynamic(state, path, frame):
         end = cursor + offsets[j + 1] - offsets[j]
         ranges.append({"id": state["tracks"][j]["id"], "begin": cursor, "end": end})
         cursor = end
-    ply.write_ply(path, cursor, (world_layer(state, j, frame) for j in live))
+    ply.write_ply(path, cursor, (world_layer(state, j, frame, cache) for j in live))
     return {"path": path.name, "frame": frame, "space": "world", "points": cursor, "tracks": ranges}

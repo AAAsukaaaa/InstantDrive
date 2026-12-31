@@ -17,6 +17,7 @@ void bindTrainingStorage(py::module_& gaussian_model);
 
 using namespace instantgs;
 void bindBoxes(py::module_&);
+void bindPly(py::module_&);
 void bindDriveApi(py::module_&);
 
 PYBIND11_MODULE(TORCH_EXTENSION_NAME, m)
@@ -26,6 +27,7 @@ PYBIND11_MODULE(TORCH_EXTENSION_NAME, m)
   bindScene(m);
   bindDriveApi(m);
   bindBoxes(m);
+  bindPly(m);
   auto camera_upload = m.def_submodule("camera_upload");
   auto image_ops = m.def_submodule("image_ops");
   auto device = m.def_submodule("device");

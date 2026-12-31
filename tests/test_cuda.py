@@ -83,6 +83,33 @@ def make_fixture(root):
     os.environ.get("INSTANTDRIVE_TEST_CUDA") == "1", "Set INSTANTDRIVE_TEST_CUDA=1 for the full CUDA test"
 )
 class GPUIntegration(unittest.TestCase):
+    def test_ply_expansion(self):
+        from instantdrive import ply
+        from instantdrive.build import load
+
+        native = load().expand_ply
+        n = 137
+        rng = np.random.default_rng(313)
+
+        def rand(k):
+            return rng.normal(size=(n, k)).astype(np.float32)
+
+        xyz, dc, alpha, scale, rotation = [rand(k) for k in (3, 3, 1, 3, 4)]
+        codes = ply.pack(rand(45))
+        blocks = codes.reshape(-1, ply.RECORD)
+        # Include negative, zero and large shared exponents and the unused padding bytes.
+        blocks[0, ply.VALUES : ply.VALUES + 8] = [-121, -72, 56, 91, 0, 1, -2, -30]
+        basic = np.hstack((xyz, np.zeros_like(xyz), dc, ply.unpack(codes, 0, n), alpha, scale, rotation))
+        for lo, hi in [(0, n), (0, 32), (29, 35), (31, 69), (31, 32), (17, 17), (130, n)]:
+            out = native(xyz, dc, alpha, scale, rotation, codes, lo, hi)
+            self.assertEqual(out.dtype, np.float32)
+            self.assertEqual(out.tobytes(), basic[lo:hi].tobytes())
+        for lo, hi in [(-1, 2), (33, 32), (1, n + 1)]:
+            with self.assertRaises(ValueError):
+                native(xyz, dc, alpha, scale, rotation, codes, lo, hi)
+        with self.assertRaises(ValueError):
+            native(xyz, dc, alpha, scale, rotation, codes[:-32], 0, n)
+
     def test_repeat_fit_from_inputs(self):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp) / "007"

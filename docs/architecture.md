@@ -44,6 +44,10 @@ Every new export has a derived `actors.csv` inventory. Its frame intervals are i
 
 SH quantization shares exponents across groups of 32 consecutive points. Splitting in the middle of a group is lossless when vertices, order, exponents and padding are preserved. After structural edits the affected groups may need requantization. The editor keeps a frozen input model and stores translations in metres, yaw in degrees and optional frame keys relative to that input. Between keys the translation is linear and yaw follows the shorter arc. A static brush selects a world-space sphere. An actor brush temporarily encodes cumulative splat contributions in a solo view to pick a local index even when the body deforms. The operation is restricted to the associated track and applied in its unposed coordinates. Skinned vertices can be recolored or hidden while their bind positions remain fixed.
 
+The training extension also expands the packed color blocks into 62-column PLY rows on the CPU. This pass releases the GIL, handles track boundaries inside a block and streams the static layer in batches. Standalone CPU commands keep the NumPy implementation and do not build the CUDA module.
+
+`export-motion` projects each selected, active track into world coordinates at its frame. Local attributes and unit quaternions for recurring tracks are cached up to 128 MiB per export. Each pose acts on the local quaternions by one shared left-multiplication matrix. The output includes time-dependent RGB in the DC term. The environment and the reference poses for view-dependent shading remain in the source layers. Each entry in `sequence.json` identifies its PLY and half-open track ranges. A frame with no active track has zero vertices. The source layers remain authoritative for editing over time.
+
 ## Invariants and limits
 
 - Each frame has five views in the fixed order used by the Waymo loader. A view ID is `5 * frame + camera`.

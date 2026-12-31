@@ -7,6 +7,8 @@ splitting, then pack after reassembly. No CUDA build is needed for editing.
 
 from __future__ import annotations
 
+import sys
+
 import numpy as np
 
 COLUMNS = (
@@ -107,6 +109,18 @@ def pack(rest, layout=None):
 
 
 def vertices(tensors, start, end):
+    if not 0 <= start <= end <= len(tensors["xyz"]):
+        raise ValueError("Vertex slice outside the point array")
+    if start == end:
+        return np.empty((0, WIDTH), dtype="<f4")
+    # Training already loaded the compiled extension. Keep standalone
+    # editing and export independent of CUDA and any compiler toolchain.
+    native = getattr(sys.modules.get("_instantdrive"), "expand_ply", None)
+    if native is not None:
+        arrays = [tensors[key].numpy() for key in (*FIELDS, "sh_rest")]
+        if all(a.flags.c_contiguous for a in arrays):
+            arrays[1] = arrays[1].reshape(-1, 3)
+            return native(*arrays, start, end)
     data = np.empty((end - start, WIDTH), dtype="<f4")
     data[:, 3:6] = 0.0
     for key, section in FIELDS.items():
@@ -132,7 +146,8 @@ def write_ply(path, count, chunks):
         for chunk in chunks:
             if chunk.ndim != 2 or chunk.shape[1] != WIDTH or not np.isfinite(chunk).all():
                 raise ValueError(f"Invalid Gaussian data for {path}")
-            np.ascontiguousarray(chunk, dtype="<f4").tofile(fp)
+            if len(chunk):
+                fp.write(memoryview(np.ascontiguousarray(chunk, dtype="<f4")).cast("B"))
             written += len(chunk)
         if written != count:
             raise ValueError(f"Expected {count} Gaussian vertices, wrote {written}")

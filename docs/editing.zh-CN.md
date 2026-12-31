@@ -15,7 +15,7 @@ python -m instantdrive edit outputs\scene066\layers --actor 52 --camera 0 --fram
 python -m instantdrive export-layers outputs\old_run -o outputs\old_layers --frame 20
 ```
 
-编辑器需要可用的 NVIDIA CUDA 环境、带 Tk 的 Python、Pillow 和图形桌面。可用 `python -m tkinter` 测试 Tk。无桌面服务器可直接使用 `export-layers`、`compose`、`render`。导出和合成在 CPU 上执行，渲染需要 CUDA。只打开可信文件。
+编辑器需要可用的 NVIDIA CUDA 环境、带 Tk 的 Python、Pillow 和图形桌面。可用 `python -m tkinter` 测试 Tk。无桌面服务器可直接使用 `export-layers`、`export-motion`、`compose`、`render`。导出和合成在 CPU 上执行，渲染需要 CUDA。只打开可信文件。
 
 ### 从清单中定位目标
 
@@ -98,6 +98,7 @@ python -m instantdrive export-motion outputs/scene066/layers --frames 144 --only
 python -m instantdrive export-motion outputs/scene066/layers --changes outputs/edit/changes.json --only 52 -o outputs/edited_track
 ```
 
+- 训练时默认保存一份静态层和所有实例的可编辑源文件。每帧一个世界坐标 PLY 的批量导出是可选的额外操作，耗时另计。它最多缓存 128 MiB 的重复顶点和姿态相关数据。
 - 帧号从 0 开始。去掉 `--frames` 输出完整序列，066 画质档全目标的 199 帧约需 5 GiB。按需选择帧和目标可减少存储。未启用或当前帧不在有效区间的目标会被跳过，整帧无目标时保留零点 PLY。
 - `sequence.json` 记录场景、单位、目标类别以及每帧点数和文件名。每帧的 `tracks` 中，`begin` 是该 ID 的首点下标，`end` 是下一个区间的起点。索引从 0 开始。
 - 逐帧文件已应用轨迹、形变和该帧的颜色残差。静态层、天空、相机曝光和编辑后使用的原始观察方向引用没有写入动态 PLY。外部工具的着色可能与内置渲染不同。

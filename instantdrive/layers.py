@@ -15,7 +15,7 @@ from scipy.spatial.transform import Rotation
 
 from . import ply
 from .checkpoint import validate, write_json
-from .layer_motion import bake_dynamic
+from .layer_motion import bake_dynamic, motion_cache
 from .track_index import write_index
 
 FORMAT = "instantdrive-layers-1"
@@ -536,8 +536,9 @@ def export_motion(path, output, frames=None, *, only=(), hide=(), changes=None, 
     with tempfile.TemporaryDirectory(dir=output.parent, prefix=".motion-") as tmp:
         root = Path(tmp) / "sequence"
         root.mkdir()
+        cache = motion_cache(state, selected)
         for frame in sorted(selected):
-            record = bake_dynamic(state, root / f"{frame:0{digits}d}.ply", frame)
+            record = bake_dynamic(state, root / f"{frame:0{digits}d}.ply", frame, cache)
             index["frames"].append(record)
         write_json(root / "sequence.json", index)
         root.rename(output)
