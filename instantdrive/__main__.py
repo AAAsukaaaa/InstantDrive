@@ -50,6 +50,13 @@ def _changes(args):
     }
 
 
+def _actor_scale(value):
+    limit = float(value)
+    if not 0.001 <= limit <= 1000:
+        raise argparse.ArgumentTypeError("Actor scale must be between 0.001 and 1000 metres")
+    return limit
+
+
 def parser():
     cli = argparse.ArgumentParser(
         prog="instantdrive", description="Joint CUDA reconstruction of Waymo driving scenes."
@@ -69,6 +76,12 @@ def parser():
         help="For turbo960, reduce static point count and update SH less frequently while retaining all pixels, steps and tracks",
     )
     fit.add_argument("--steps", type=int, help="Override the optimizer update count (>=1600)")
+    fit.add_argument(
+        "--max-actor-scale",
+        type=_actor_scale,
+        metavar="METRES",
+        help="Override the per-axis standard deviation limit on moving Gaussians during training",
+    )
     fit.add_argument("--workers", type=int, help="CPU image and point cloud workers")
     fit.add_argument("--seed", type=int, default=0)
     fit.add_argument(

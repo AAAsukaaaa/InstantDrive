@@ -235,6 +235,7 @@ class Views(CameraSet):
                 float(np.log(args.actor_scale_limit)) if args.actor_scale_limit else 0.0,
                 args.fit_box,
                 args.box_until,
+                *([args.max_actor_scale] if getattr(args, "max_actor_scale", None) is not None else []),
             ],
             self.drive,
         )

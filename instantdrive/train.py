@@ -77,6 +77,10 @@ def train(args, start_wall, *, retained=None):
     g = GaussianModel()
     g.create_from_pcd(BasicPointCloud(xyz, colors), extent, opt.pcd_init_opacity)
     actors.init_gaussians(g.gaussian_parameters)
+    max_actor_scale = getattr(args, "max_actor_scale", None)
+    if max_actor_scale is not None:
+        # Initialization also covers actors that never contribute a gradient.
+        g.gaussian_parameters.scaling[:n].clamp_max_(float(np.log(max_actor_scale)))
     g.setup_training(opt, schedule, xyz, opt.initial_capacity)
     if not torch.allclose(g.get_xyz[:n], torch.tensor(actors.xyz, device="cuda"), atol=1e-5):
         raise RuntimeError("Actor prefix changed during initialization")
@@ -210,6 +214,11 @@ def train(args, start_wall, *, retained=None):
         finite_faults=int(counts[2]),
         max_warp_m=float(actors.field[..., :3].abs().max()) if actors.warps else 0.0,
     )
+    if max_actor_scale is not None:
+        measured = float(g.gaussian_parameters.scaling[:n].max().exp())
+        if not np.isfinite(measured) or measured > max_actor_scale * 1.00001:
+            raise RuntimeError("Dynamic Gaussian scale exceeded the configured limit")
+        report.update(actor_scale_override_m=max_actor_scale, max_actor_scale_m=measured)
     state.release_buffers()
     g.release_training_storage()
     del state

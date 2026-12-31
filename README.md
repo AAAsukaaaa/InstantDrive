@@ -84,6 +84,8 @@ python -m instantdrive edit outputs/066_turbo/layers --actor 52 --camera 0 --fra
 python -m instantdrive export-motion outputs/066_turbo/layers --frames 0 55 144 --only 52 -o outputs/motion52
 ```
 
+For objects that will be moved later, `train --max-actor-scale 0.65` optionally caps each principal-axis standard deviation of tracked Gaussians at 0.65 metres. The same bound applies during initialization and CUDA updates. Static points are unaffected by this bound. A small cap can leave gaps between sparse observations. Omit the flag for the profile defaults.
+
 The desktop editor uses Tk, Pillow and the CUDA renderer. Pick a track to change its translation, heading or visibility. Add keyframes to animate local changes to its trajectory. Right-click to brush the static world. Switch to the selected-object view to brush only that actor in local coordinates. **Ctrl+S** saves a copy, a replayable changes file and a new editable layer directory. **Ctrl+Shift+S** saves only the JSON. To keep adjusting the same edit, open the original layers and press **Ctrl+O**, or use `edit <layers> --changes <json>`. A vehicle can permanently obscure the background. Moving it may reveal missing or contaminated geometry.
 
 For a headless workflow, export a previous checkpoint, move a vehicle and render a frame. Use a fresh path for each output. Track IDs vary by scene.
@@ -100,7 +102,7 @@ Keep the entire layer directory. `static.ply` is in world coordinates and `actor
 
 ### Full-width training on 8 GB cards
 
-For 960-pixel editable reconstruction, `turbo960` took 52.07 s and 49.37 s for training on 000 and 066. With input caching off, independent layers were ready at 62.65 s and 65.71 s. With a cache hit the layer times were 58.45 s and 57.75 s. Using `--speed-priority` brought the off-cache times through layer export to 51.58 s and 53.91 s. See the [full measurements and quality comparison](docs/benchmarks.md#editable-960-pixel-scenes).
+For editable native 960-pixel results, use `--profile turbo960`. The latest eight RTX 4060 Laptop runs on 000 and 066 took 40.57–52.93 s for 41,400 training updates. With prepared inputs cached, the detail mode produced layers in 59.90 s and 59.33 s. With `--speed-priority`, the corresponding times were 48.75 s and 46.99 s. Uncached reads and the first build take extra time. See [all results, including uncached runs](docs/benchmarks.md#editable-960-pixel-scenes).
 
 On the RTX 4060 Laptop GPU, `fast960` took 57.82 s on scene 000 and 57.62 s on scene 066 from CLI startup through saving, with input caching off. Peak sampled board usage was 5,618 and 4,740 MiB. RGB PSNR was 1.07 and 0.93 dB below the server runs on the same output grid. The slower `quality8` preset narrowed those gaps to 0.27 and 0.19 dB. See [960-pixel results](docs/benchmarks.md#960-pixels-on-the-rtx-4060-laptop-gpu) for the full comparison.
 

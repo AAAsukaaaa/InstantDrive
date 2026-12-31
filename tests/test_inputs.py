@@ -201,6 +201,20 @@ class Resources(unittest.TestCase):
         self.assertEqual(empty.shape, (0, 2))
         self.assertEqual(count, 0)
 
+    def test_actor_scale_argument(self):
+        import argparse
+
+        from instantdrive.__main__ import _actor_scale, parser
+
+        required = ["train", "--data", "root", "-o", "out"]
+        self.assertIsNone(parser().parse_args(required).max_actor_scale)
+        for x in ["0.001", "0.65", "1", "2.25", "1000"]:
+            args = parser().parse_args([*required, "--max-actor-scale", x])
+            self.assertEqual(args.max_actor_scale, float(x))
+        for x in ["-0.35", "0", "1e-10", "nan", "inf", "1001"]:
+            with self.assertRaises(argparse.ArgumentTypeError):
+                _actor_scale(x)
+
     def test_scene_budget(self):
         for n, mode in [(1, "open"), (60, "busy")]:
             args = SimpleNamespace(**PROFILES["fast960"], free_mib=6000)

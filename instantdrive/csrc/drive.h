@@ -11,7 +11,7 @@ struct Drive {
     float fitBox;
     int shPeriod, shCycleStart, actorPeriod;
     int separateUntil, mixEvery;
-    float actorLogMax;
+    float actorLogMax; // Natural log of a per-axis bound in metres, +inf if disabled.
     // A linear spline of bounded RGB residuals on the protected actor prefix.
     int tintKnots,tintCount;
     const int4* tintLayout;

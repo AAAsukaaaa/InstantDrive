@@ -414,6 +414,44 @@ class GPUIntegration(unittest.TestCase):
             self.assertFalse(live.edits)
             self.assertTrue(torch.equal(live.poses, model["tensors"]["poses"]))
 
+    def test_limited_actor_scales(self):
+        from instantdrive.layers import compose_layers
+
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp) / "007"
+            out = Path(tmp) / "bounded"
+            make_fixture(root)
+            limit = 0.022
+            subprocess.run(
+                [
+                    sys.executable,
+                    "-m",
+                    "instantdrive",
+                    "train",
+                    "--data",
+                    str(root),
+                    "-o",
+                    str(out),
+                    "--profile",
+                    "turbo960",
+                    "--max-actor-scale",
+                    str(limit),
+                    "--steps",
+                    "1800",
+                    "--verify",
+                ],
+                check=True,
+            )
+            stats = json.loads((out / "train.json").read_text())
+            self.assertEqual(stats["actor_scale_override_m"], limit)
+            self.assertEqual(stats["updates_verified"], 1800)
+            self.assertLessEqual(stats["max_actor_scale_m"], limit + 1e-6)
+            state = compose_layers(out / "layers")
+            scales = state["tensors"]["scaling"].exp()
+            start = state["offsets"][-1]
+            self.assertAlmostEqual(float(scales[:start].max()), limit, places=6)
+            self.assertGreater(float(scales[start:].max()), limit)
+
     def test_speed_priority_layers(self):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp) / "007"

@@ -380,7 +380,7 @@ __device__ __forceinline__ float adamStepParam(float* __restrict__ param, const 
 		if (isfinite(new_raw))
 		{
 			if (ds.tintKnots) new_raw = fmaxf(new_raw, -16.f);
-			if (ds.actorLogMax < 0.f && index < 3LL * ds.rigid)
+			if (isfinite(ds.actorLogMax) && index < 3LL * ds.rigid)
 				new_raw = fminf(new_raw, ds.actorLogMax);
 		}
 	}

@@ -118,6 +118,25 @@ The same evaluator re-rendered the saved server models at the same grid. Its RGB
 - `train.json` records decoded camera bytes, native-pixel coverage and completed update counts. The target images occupied 1,019.3 and 1,035.6 MiB on the GPU after reversible packing, verified byte for byte on all views. Color and motion parameters in the exported layers were retained. Reassembling all eight directories recovered all 20 model tensors exactly, including appearance and trajectory data. `dynamic.ply` is a preview of one frame. For editing, retain the [complete layer directory](editing.zh-CN.md).
 - Editing and optional local road estimates are separate operations and are excluded from accuracy and timing measurements. The 066 model retained 70 tracks. Fifteen other tracks had insufficient evidence for initialization. One retained car had only three points, so even its largest measured channel change on removal across 20 views was just 3/255.
 
+#### Repeat measurements with native layer output
+
+Commit `c27d756` expands the 62 vertex attributes on the CPU in C++ when the training extension is loaded. The optimization schedule, camera grids and number of updates match the preceding table. The NumPy export works on a CPU without a CUDA build. All rows below are new runs on the same laptop. The fitted parameters differ between runs.
+
+| Scene | Mode | Cache | Training s | Export only s | Through layers s | With reload s | Board peak MiB | Full dB | Static dB | Dynamic dB | Human dB | SSIM-Y |
+| --- | --- | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| 000 | Detail | Off | 52.61 | 0.37 | 65.53 | 66.46 | 6,491 | 31.146 | 31.146 | 32.221 | — | 0.91921 |
+| 000 | Detail | Hit | 52.93 | 0.47 | 59.90 | 61.00 | 6,491 | 31.207 | 31.207 | 32.047 | — | 0.91924 |
+| 000 | Speed | Off | 43.06 | 0.29 | 56.12 | 57.17 | 6,191 | 30.698 | 30.698 | 31.908 | — | 0.91170 |
+| 000 | Speed | Hit | 43.35 | 0.30 | 48.75 | 49.65 | 6,271 | 30.703 | 30.703 | 32.007 | — | 0.91164 |
+| 066 | Detail | Off | 50.38 | 1.24 | 72.74 | 73.37 | 5,757 | 34.770 | 35.554 | 28.268 | 26.415 | 0.97635 |
+| 066 | Detail | Hit | 51.34 | 1.30 | 59.33 | 59.99 | 5,749 | 34.760 | 35.530 | 28.312 | 26.383 | 0.97638 |
+| 066 | Speed | Off | 40.73 | 1.18 | 62.02 | 62.64 | 5,541 | 34.344 | 35.064 | 28.100 | 26.158 | 0.97254 |
+| 066 | Speed | Hit | 40.57 | 0.87 | 46.99 | 47.56 | 5,761 | 34.261 | 34.979 | 28.028 | 26.131 | 0.97198 |
+
+The layer export column measures just the layer writer. The two cumulative columns start with CLI initialization. A cache hit reuses prepared inputs and seed data only. All eight runs completed 41,400 native-width updates and independent checks on 15 views. Across these eight runs the lowest observed board headroom was 1,466 MiB. In the uncached speed run on 066, input preparation took 14.08 s, compared with 7.30 s in the preceding experiment. These differences matter when budgeting the total time.
+
+All eight exported folders reproduced the 20 saved tensors exactly when recomposed. On the earlier two detail checkpoints, comparing the new writer with the original writer gave identical bytes for 75 PLY files. Optional `export-motion` on scene 066 took 10.01 s for all 199 frames, compared with 25.95 s before caching local attributes. Both scenes yielded identical PLY bytes across all 397 frames. This optional export is outside the reconstruction timings. Undersampled objects and occluded roads require care when moving a foreground object.
+
 ## Measurement protocol
 
 - `training_sec` measures the synchronized update loop including densification and finalization. `wall_sec` starts at the CLI entry point, before data and model imports, and stops after the checkpoint is written. It includes scene reading, calibration, projection, seeding, initialization, training and export. The prepared inputs may be in the OS file cache. Preprocessing raw Waymo records, first-time extension compilation, post-save comparisons, video encoding and metric evaluation are outside the reported reconstruction interval.

@@ -2,6 +2,8 @@
 #include <pybind11/stl.h>
 #include <c10/cuda/CUDAStream.h>
 #include "drive.h"
+#include <cmath>
+#include <limits>
 void driveProbe(int,const float*,int,cudaStream_t);
 
 namespace py = pybind11;
@@ -12,10 +14,17 @@ void bindDriveApi(py::module_& m) {
         driveProbe(frame,xyz.data_ptr<float>(),int(xyz.size(0)),c10::cuda::getCurrentCUDAStream());
     });
     m.def("bind_actors", [](const std::vector<int>& i, const std::vector<float>& f, const std::vector<at::Tensor>& ts) {
-        TORCH_CHECK((i.size()==16 || i.size()==22 || i.size()==23) && (f.size()==11 || f.size()==17 || f.size()==19), "Invalid InstantDrive settings");
+        TORCH_CHECK((i.size()==16 || i.size()==22 || i.size()==23) && (f.size()==11 || f.size()==17 || f.size()==19 || f.size()==20), "Invalid InstantDrive settings");
         Drive a{};
-        a.actorLogMax = f.size()>=17 ? f[16] : 0.f;
-        TORCH_CHECK(a.actorLogMax<=0 && a.actorLogMax>=-8.f, "Invalid covariance schedule");
+        // Slot 16 is the legacy log cap, with zero meaning disabled. An
+        // optional explicit override in metres also supports 1 m and above.
+        const float profileLogMax = f.size()>=17 ? f[16] : 0.f;
+        TORCH_CHECK(profileLogMax<=0 && profileLogMax>=-8.f, "Invalid covariance schedule");
+        a.actorLogMax = profileLogMax < 0.f ? profileLogMax : std::numeric_limits<float>::infinity();
+        if (f.size()==20) {
+            TORCH_CHECK(f[19]>=.001f && f[19]<=1000.f, "Invalid actor scale limit in metres");
+            a.actorLogMax = std::log(f[19]);
+        }
         a.separateUntil = i.size()>=22 ? i[20] : 0;
         a.mixEvery = i.size()>=22 ? i[21] : 0;
         TORCH_CHECK(a.separateUntil>=0 && a.mixEvery>=0, "Invalid foreground schedule");
@@ -109,8 +118,8 @@ void bindDriveApi(py::module_& m) {
                 a.tintVariance=static_cast<uint2*>(take(2LL*a.tintCount,at::kInt));
             }
         }
-        a.fitBox=f.size()==19 ? f[17] : 1.f;
-        const float ratio=f.size()==19 ? f[18] : 0.f;
+        a.fitBox=f.size()>=19 ? f[17] : 1.f;
+        const float ratio=f.size()>=19 ? f[18] : 0.f;
         TORCH_CHECK(a.fitBox>=.25f && a.fitBox<=1.f && ratio>=0.f && ratio<=.95f,
                     "Invalid training footprint");
         a.boxUntil=int(a.steps*ratio);
