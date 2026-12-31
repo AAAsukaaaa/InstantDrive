@@ -1,0 +1,94 @@
+# 静态背景、动态目标和轨迹编辑
+
+## 打开一个场景
+
+在项目根目录运行命令。以下示例用 Waymo 066 的轨迹 52。其他数据的 ID 和有效时间段以自己的 `layers.json` 和轨迹表为准。
+
+```powershell
+python -m instantdrive train --data D:\workspace\dataset\waymo_processed --scene 066 --profile turbo960 -o outputs\scene066 --verify
+python -m instantdrive edit outputs\scene066\layers --actor 52 --camera 0 --frame 0
+```
+
+`turbo960` 默认保存可独立编辑的图层。其他档位在训练命令加 `--layers` 即可，`--no-layers` 可以关闭。已训练的 InstantDrive 检查点无需重训。以下命令从旧模型生成一个新的文件夹。
+
+```powershell
+python -m instantdrive export-layers outputs\old_run -o outputs\old_layers --frame 20
+```
+
+编辑器需要可用的 NVIDIA CUDA 环境、带 Tk 的 Python、Pillow 和图形桌面。可用 `python -m tkinter` 测试 Tk。无桌面服务器可直接使用 `export-layers`、`compose`、`render`。导出和合成在 CPU 上执行，渲染需要 CUDA。只打开可信文件。
+
+## 在预览窗口里编辑
+
+1. 从下拉框或画面的 ID 标记选择目标。点“定位目标”跳到它的中心落在相机画幅内且距离较近的一帧。遮挡可能使它没有完整露出。切换“原始、合成、静态、动态、所选”可检查分层。左右键切帧，空格播放或暂停。
+2. 默认滑块修改整条有效轨迹。X、Y、Z 是场景坐标下的米，轴向由序列首帧自车定义，X 向前、Y 向左、Z 向上。朝向按度绕各帧自己的原点和世界 +Z 轴调整。勾选“隐藏目标”可以暂时移除一个实例，取消即可恢复原可见区间。
+3. 需要随时间改变位置时，在起始帧点“打点”，移到另一帧后滑动滑块，再到结束帧调回 0。勾选“关键帧”时，滑动即新增或更新当前帧的局部偏移。“删点”清除该帧的偏移记录，不会删除高斯点。平移线性插值，朝向沿短弧插值，首尾以外保持最近关键帧的数值。整条轨迹的调整会叠加到插值结果上。未标注的时间段保持不可见。
+4. 在“合成”或“静态”视图右击道路、路牌或建筑表面选择**静态**高斯。先用青色预览检查范围，再调选区半径、位移、亮度或隐藏，点“应用”。选区按三维球体内的高斯中心确定，表面拾取是渲染深度估计。细杆、天空、遮挡边界附近宜先缩小半径。可以选择亮度、红绿蓝通道、暖色或冷色。
+5. 切到“所选”视图，只显示当前目标。右击车身或人体，选择该目标的局部区域。例如选择“红色”并增大颜色增量，检查这一小块是否随目标运动。笔刷只改变该 ID 的局部高斯，坐标系随物体移动。已绑定骨骼的顶点只支持改色和隐藏。Ctrl+Z 撤回最近一次静态或动态笔刷操作。
+6. Ctrl+S 或“保存场景副本”将完整结果写入输入图层旁的 `edits/edit_日期_时间/`，内有 `model.pt`、`layers/` 和 `changes.json`。预览“所选”时保存也会保留其他物体。打开新副本可以继续编辑。操作记录相对于当次打开的图层，请在同一份输入上重放一次。原件保留。
+
+## 无界面操作
+
+```powershell
+$L = "outputs\scene066\layers"
+python -m instantdrive render $L --static-only --camera 0 --frames 0 --images --no-video -o outputs\bg
+python -m instantdrive render $L --dynamic-only --camera 0 --frames 0 --images --no-video -o outputs\fg
+python -m instantdrive render $L --only 52 --camera 0 --frames 0 --images --no-video -o outputs\car
+python -m instantdrive render $L --hide 52 --camera 0 --frames 0 --images --no-video -o outputs\hidden
+python -m instantdrive compose $L --move 52 0 -1.65 0 --yaw 52 -12 --frame 0 -o outputs\changed
+python -m instantdrive render outputs\changed --camera 0 --frames 0 20 --images --no-video -o outputs\preview
+python -m instantdrive export-layers outputs\changed -o outputs\changed\layers --frame 0
+```
+
+`--hide` 和 `--only` 可以列出多个已知 ID。多辆车分别平移或转向时，重复使用 `--move`、`--yaw`，每个 ID 每类变换一次。只导出某一帧的所有活动目标时可以用 `compose ... --frame N`，另存的 `dynamic.json` 记录每个 ID 的点索引区间。原始图层和新输出目录请分开。
+
+也可以在 UTF-8 文件 `motion.json` 中保存以下内容。每个关键帧的顺序为帧号、X、Y、Z 和偏航角。帧号从零开始，严格递增。
+
+```json
+{
+  "scene": "066",
+  "static": [],
+  "changes": [{
+    "id": 52,
+    "hidden": false,
+    "translation_m": [0, 0, 0],
+    "yaw_deg": 0,
+    "keyframes": [[0, 0, 0, 0, 0], [35, 0, -1.65, 0, -12], [80, 0, 0, 0, 0]]
+  }]
+}
+```
+
+```powershell
+python -m instantdrive compose $L --changes motion.json -o outputs\motion
+```
+
+## 图层文件与外部编辑
+
+整个 `layers/` 文件夹可移到另一台安装 InstantDrive 的机器。导入外部 3DGS 编辑器时，请保留原件，在副本上操作。
+
+| 文件 | 内容与用途 |
+| --- | --- |
+| `layers.json` | 图层清单，记录 ID、类别、开关、点数、所有相对路径和快照的帧号。`translation_m`、`yaw_deg`、`enabled` 分别控制轨迹平移、旋转和可见性。 |
+| `static.ply` | 世界坐标下的静态高斯。可用支持 3DGS 的工具裁切、删除、移动、修改颜色或增加点。 |
+| `actors/00052.ply` | 单个实例的局部高斯，用来编辑形状和外观。文件名是补零后的真实轨迹 ID。 |
+| `actors/00052.json` | 逐帧的 `visible` 与 `object_to_world`。行优先存储的 4×4 刚体变换左乘列向量，前三行最后一列为平移。改这里可以直接给出完整新轨迹。 |
+| `actors/*.rgb.npz` | 动态高斯随时间变化的颜色残差和原始点位。残差维度为时间节点数 × 目标点数 × 3。 |
+| `actors/*.npz` | 可变形目标的时空形变系数，或绑定人体的骨骼、权重和关节索引。刚体没有这一份额外形变参数。 |
+| `dynamic.ply` | 某一帧全部有效目标的世界坐标快照，已应用运动、形变与该帧的颜色残差。`layers.json` 的 `snapshot.tracks` 提供各 ID 的半开点索引范围。 |
+| `environment.pt` | 天空贴图、相机、曝光、外观参考姿态和球谐编码布局等。完整场景需要保留。 |
+
+- 重新合成读取静态和各实例的 PLY、轨迹及附属文件，`dynamic.ply` 只供单帧查看或交给外部工具。默认快照在有效轨迹数最多的帧中取中间一帧。可以使用 `--frame` 指定。没有可见目标时快照为零点。
+- PLY 为小端二进制，属性使用 float32。包含 `x/y/z`、法向占位、`f_dc_0..2`、`f_rest_0..44`、`opacity`、`scale_0..2` 和 `rot_0..3`。高阶球谐按 R、G、B 各 15 个系数排列，尺度为对数值，不透明度为 logit，四元数顺序是 wxyz。跨工具编辑请保留 3DGS 属性。普通 XYZ/RGB 点云无法还原这些信息。
+- 修改局部点位时，同点数请保留顺序。增删刚体或形变目标的点后，颜色残差按原始局部坐标的最近邻重新匹配。清空目标请用 `enabled=false`。SMPL 绑定的 6,890 个顶点必须保留顺序和绑定位置。编辑后重新量化高阶球谐可能有微小差异。
+- 替换轨迹请保留每帧记录和合法刚性旋转。重放静态命令时，`static` 中的每项给出 `center_m`、`radius_m`，可附加 `translation_m`、`rgb_delta`、`hidden`。按数组顺序对当时的场景应用。动态笔刷记录在 `actor_brushes` 数组中，每项额外提供整数 `id`，位置与位移使用目标的未变形局部坐标。重放使用包含原始点位和原始轨迹的那份分层目录。
+- “静态”含静止物体、未形成独立轨迹的区域和独立天空。“动态”只含建模成功的活动实例。天空不在 `static.ply` 中。外部编辑器的投影、球谐和曝光可能与联合渲染器有差异。两张分层 RGB 相加无法恢复正确遮挡，应在三维中合成。
+
+## 移走车辆后检查遮挡区域
+
+目标移走后，原先一直被遮挡的路面可能出现空洞、残色或阴影。可以从尚未移动、隐藏车辆的原始场景生成一份单独的局部路面估计。以下例子只用于 066 的前车。
+
+```powershell
+python -m instantdrive estimate-road $L --actor 52 --frame 0 --camera 0 -o outputs\road066
+python -m instantdrive edit outputs\road066\layers --actor 52 --frame 0
+```
+
+该操作假设局部路面近似平面，并从已重建的邻域推算纹理。`estimate.json` 记录估计范围和高斯数量，`surface.ply` 保存新增的表面。没有采集到的纹理、车底阴影、标线和其他被遮挡物体可能与真实场景不同。陡坡、立体路口和行人不适合这项操作。重建测评只使用原模型。

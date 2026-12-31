@@ -86,6 +86,8 @@ PROFILES["fast960"] = dict(
     human_weight=14.8,
     scene_budget=True,
 )
+PROFILES["turbo960"] = dict(PROFILES["fast960"], support_radius=6)
+
 # Static-dominated scenes can spend more of the same time budget on background detail.
 OPEN_BUDGET = {
     "points": 840000,
@@ -140,7 +142,107 @@ OPTIMIZATION = {
         "lambda_dssim": 0.51,
     },
 }
+# Selected from track density and free memory, never from a scene ID.
+TURBO_BUDGET = {
+    "open": {
+        "sh_period": 4,
+        "sh_gain": 1.7,
+        "cutover": 2750,
+        "densify": 2250,
+        "compact_box": 0.738,
+        "prune_opacity": 0.08,
+        "capacity": 3470000,
+        "initial_capacity": 1600000,
+        "points": 906000,
+        "sky_size": 560,
+        "sh_cycle_start": 2580,
+        "transmittance_stop": 0.00241,
+        "filter_variance": 0.216,
+        "tint_knots": 124,
+        "tint_lr": 0.014,
+        "rays": 348,
+        "human_weight": 12,
+        "camera_lr": 0.00075,
+        "affine_lr": 0.0057,
+        "sky_lr": 0.028,
+        "side_every": 8,
+        "actor_scale_limit": 0.35,
+        "depth_weight": 0.0165,
+    },
+    "busy": {
+        "points": 572000,
+        "capacity": 1870000,
+        "initial_capacity": 935000,
+        "voxel": 0.04,
+        "sh_period": 6,
+        "sh_gain": 1.78,
+        "sh_cycle_start": 1500,
+        "cutover": 1060,
+        "densify": 1510,
+        "prune_opacity": 0.194,
+        "compact_box": 0.666,
+        "dynamic": 4.8,
+        "human_weight": 12,
+        "object_lr": 0.00165,
+        "field_lr": 0.00125,
+        "matte_weight": 0.008,
+        "rays": 225,
+        "transmittance_stop": 0.0028,
+        "filter_variance": 0.215,
+        "support_weight": 1.3,
+        "tint_knots": 127,
+        "tint_lr": 0.0152,
+        "separate_until": 32900,
+        "mix_every": 8,
+        "actor_period": 3,
+        "actor_scale_limit": 0,
+        "camera_lr": 0.000325,
+        "affine_lr": 0.0036,
+        "side_every": 13,
+    },
+}
+TURBO_OPT = {
+    "open": {
+        "dssim_every": 6,
+        "direct_from": 2800,
+        "direct_gain": 1.27,
+        "feature_rest_lr": 0.00224,
+        "feature_lr": 0.0109,
+        "lambda_l2": 14.5,
+        "lambda_dssim": 0.58,
+        "position_lr_init": 0.000021,
+        "opacity_lr": 0.057,
+        "direct_contrast": 0.4,
+    },
+    "busy": {
+        "feature_lr": 0.0135,
+        "feature_rest_lr": 0.00291,
+        "opacity_lr": 0.073,
+        "lambda_dssim": 0.48,
+        "lambda_l2": 15.5,
+        "position_lr_init": 0.0000185,
+        "dssim_every": 6,
+        "direct_from": 2220,
+        "direct_gain": 1.34,
+        "sh_degree_iterations": [165, 360, 830],
+        "direct_contrast": 0.1,
+    },
+}
+
 COMMON = {
+    "actor_scale_limit": 0.0,
+    "sh_period": 1,
+    "sh_cycle_start": 0,
+    "sh_gain": 1.0,
+    "separate_until": 0,
+    "mix_every": 0,
+    "actor_period": 1,
+    "tint_knots": 0,
+    "tint_lr": 0.004,
+    "support_radius": 0,
+    "filter_variance": 0.3,
+    "support_weight": 2.0,
+    "transmittance_stop": 1.0 / 8192,
     "adaptive_vehicles": False,
     "warmup": 649,
     "compact_box": 0.88,
@@ -175,9 +277,16 @@ def scene_budget(args, meta):
     if not args.scene_budget:
         return
     mode = "busy"
-    if actor_points < 32_000 and len(meta["tracks"]) <= 8 and args.free_mib >= 5300:
+    turbo = getattr(args, "profile", None) == "turbo960"
+    open_threshold = 5500 if turbo else 5300
+    if actor_points < 32_000 and len(meta["tracks"]) <= 8 and args.free_mib >= open_threshold:
         mode = "open"
         vars(args).update(OPEN_BUDGET)
+    if turbo:
+        vars(args).update(TURBO_BUDGET[mode])
+        # Keep even a fully visible track table under 18M RGB entries.
+        # Each entry uses three float4 values on the GPU including Adam.
+        args.tint_knots = min(args.tint_knots, 18_000_000 // max(1, actor_points))
     args.budget_mode = mode
     available = args.capacity // 2 - actor_points
     if available < 1000:
@@ -224,8 +333,10 @@ def configure(args):
         raise ValueError("Quality needs at least 12,000 MiB free. Use --profile auto or laptop.")
     if selected == "quality8" and free < 5700:
         raise ValueError("quality8 needs at least 5700 MiB of free VRAM")
+    if selected == "turbo960" and free < 5100:
+        raise ValueError("turbo960 needs at least 5100 MiB of free VRAM")
     if selected == "fast960" and free < 4600:
-        raise ValueError("fast960 needs at least 4600 MiB of free VRAM")
+        raise ValueError(f"{selected} needs at least 4600 MiB of free VRAM")
     settings = dict(COMMON, **PROFILES[selected])
     for name in ("steps", "workers"):
         if getattr(args, name) is not None:
@@ -249,7 +360,14 @@ def optimizer(args):
 
     n = args.steps
     prune = [i for i in (400, 700, 1000, 1300, 1600, 1900, 3000, 5000, 8000, 12000, 17500, 23000) if i < n]
-    rates = OPTIMIZATION[getattr(args, "budget_mode", "default")]
+    mode = getattr(args, "budget_mode", "default")
+    rates = OPTIMIZATION[mode]
+    if getattr(args, "profile", None) == "turbo960":
+        rates = {**rates, **TURBO_OPT[mode]}
+    options = []
+    for key, value in rates.items():
+        options.append("--" + key)
+        options.extend(map(str, value if isinstance(value, (list, tuple)) else [value]))
     return config(
         n,
         [
@@ -264,7 +382,7 @@ def optimizer(args):
             *([str(args.warmup + 1)] if args.warmup else []),
             "--compact_box_mult",
             str(args.compact_box),
-            *[value for key, x in rates.items() for value in ("--" + key, str(x))],
+            *options,
             "--densify_until_iter",
             str(min(n - 1, args.densify)),
             "--prune_iterations",

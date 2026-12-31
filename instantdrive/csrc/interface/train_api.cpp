@@ -59,7 +59,12 @@ std::shared_ptr<TrainingState> prepare(std::shared_ptr<TrainingStorage> storage,
 {
   auto plan = readSchedule(schedule);
   const float dssim = opt.attr("lambda_dssim").cast<float>();
-  const TrainingLossSettings weights{c1, c2, 1.0f - dssim, dssim, opt.attr("lambda_l2").cast<float>()};
+  const TrainingLossSettings weights{c1, c2, 1.0f - dssim, dssim, opt.attr("lambda_l2").cast<float>(),
+      opt.attr("dssim_every").cast<int>(), opt.attr("direct_from").cast<int>(), opt.attr("direct_gain").cast<float>(),
+      opt.attr("direct_contrast").cast<float>()};
+  TORCH_CHECK(weights.direct_contrast >= 0.f && weights.direct_contrast <= 2.f, "Invalid local contrast weight");
+  TORCH_CHECK(weights.dssim_every>0 && weights.direct_from>=0 && weights.direct_gain>0 && weights.direct_gain<=20,
+              "Invalid photometric loss schedule");
   const FreqSettings thresholds{opt.attr("freq_opacity_threshold").cast<double>(),
       0.1 * plan.density.structure.selection.structure_grad_threshold,
       opt.attr("eta_high_threshold").cast<double>(), opt.attr("eta_low_threshold").cast<double>(),
@@ -96,6 +101,10 @@ void bindTrainingState(py::module_& raster)
     .def_property_readonly("state_buffer_bytes", [](const TrainingState&) { return StateBufferBytesCUDA(); })
     .def_readonly("structure_tensor_time_sec", &TrainingState::structure_tensor_time_sec)
     .def("train_step", &TrainingState::train_step, py::arg("iteration"))
+    .def("train_range", [](TrainingState& state, size_t first, size_t last) {
+      TORCH_CHECK(first > 0 && first <= last && last < state.camera_batches.size(), "Invalid iteration range");
+      for (size_t i = first; i <= last; ++i) state.train_step(i);
+    }, py::arg("first"), py::arg("last"), py::call_guard<py::gil_scoped_release>())
     .def("densify_and_prune", &TrainingState::densify_and_prune, py::arg("iteration"))
     .def("finalize_training", &TrainingState::finalize_training)
     .def("release_buffers", &TrainingState::release_buffers);

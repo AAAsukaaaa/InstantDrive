@@ -186,6 +186,7 @@ at::Tensor bufferPrefix(at::Tensor& t, const int64_t n, const char* field)
 void recordProjectedGradClear(launch_graph::List* list, int B, int P, const unsigned int* visibility_filter_bits,
 	float* projected_grads, float* absolute, const AdamBinding& bound, Optimizer& optimizer, cudaStream_t stream)
 {
+	if (B == 1 && !absolute && !bound.entropy_counts) return;
 	float2* const dL_dmeans2D_abs = reinterpret_cast<float2*>(absolute);
 	int* const entropy_counts = bound.entropy_counts;
 	int* const entropy_reset =
@@ -294,7 +295,10 @@ TrainingForwardResult trainingForward(Execution& execution, TrainingCall& call, 
 		image_indices, execution.depth_scale};
 	const auto scene = gaussianInputs(P, d.degree, s.means3D, s.dc, s.sh_rest, s.opacity,
 		s.scales, s.rotations, s.compact_box_mult);
-	const Rasterizer::ImageSettings image{W, H, s.background.data_ptr<float>()};
+	// One camera owns the whole opacity gradient. Zero its visible records
+	// during projection and leave the shared multi-view case to the old pass.
+	const Rasterizer::ImageSettings image{W, H, s.background.data_ptr<float>(),
+		(B == 1 && !d.abs_grad) ? projected_grads.data_ptr<float>() : nullptr, call.direct};
 	const auto result = Rasterizer::forward(
 		buffers, cams, scene, image, reinterpret_cast<__half*>(out_color.data_ptr()),
 		d.freq_statistics ? cov2D_depth.data_ptr<float>() : nullptr, order, call.sequence,
@@ -304,14 +308,14 @@ TrainingForwardResult trainingForward(Execution& execution, TrainingCall& call, 
 			&d.campos, &s.dc, &s.sh_rest, &out_color, &cov2D_depth, &s.geomBuffer, &s.binningBuffer, &s.imgBuffer,
 			&s.sampleBuffer, &projected_grads}, d.tile_caches);
 	return {{s, d, image_indices, std::move(cov2D_depth), result.sort_capacity, result.bucket_word, result.pair_slot,
-		result.render_record}, std::move(projected_grads)};
+		result.render_record, call.direct}, std::move(projected_grads)};
 }
 
 namespace
 {
 void joinBackwardGraph(launch_graph::List& chain, const int render_record, const int clear_record, const int clear_end)
 {
-	const bool clear_beside_loss = clear_record >= 2;
+	const bool clear_beside_loss = clear_record < clear_end && clear_record >= 2;
 	if (clear_beside_loss)
 	{
 		chain.setDependencies(clear_record, launch_graph::recordBit(render_record));
@@ -388,7 +392,7 @@ void backwardAndApplyAdam(Execution& execution, const ForwardContext& c, const a
 	scene.sh_rest = shRestPtr(s.sh_rest);
 	scene.scales = s.scales.data_ptr<STORAGE::Parameter>();
 	scene.rotations = s.rotations.data_ptr<STORAGE::Parameter>();
-	const Rasterizer::ImageSettings image{W, H, nullptr};
+	const Rasterizer::ImageSettings image{W, H, nullptr, nullptr, c.direct};
 	const Rasterizer::StateBuffers<char*> buffers{
 		reinterpret_cast<char*>(s.geomBuffer.data_ptr()), reinterpret_cast<char*>(s.binningBuffer.data_ptr()),
 		reinterpret_cast<char*>(s.imgBuffer.data_ptr()), reinterpret_cast<char*>(s.sampleBuffer.data_ptr())};

@@ -8,7 +8,6 @@ loader from other repositories and never writes inside the scene.
 from __future__ import annotations
 
 import json
-import zlib
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from time import perf_counter
@@ -19,6 +18,11 @@ import torch
 from PIL import Image
 
 from .body import make_smpl
+
+try:
+    from isal import isal_zlib as zlib
+except ImportError:
+    import zlib
 
 OPENCV_TO_WAYMO = np.array([[0, 0, 1, 0], [-1, 0, 0, 0], [0, -1, 0, 0], [0, 0, 0, 1]], dtype=np.float64)
 
@@ -59,7 +63,7 @@ def mask_folder(path):
 
 def read_pixels(path, mode):
     # imdecode also accepts non-ASCII paths on Windows.
-    result = cv2.imdecode(np.fromfile(path, dtype=np.uint8), mode)
+    result = cv2.imdecode(np.frombuffer(path.read_bytes(), dtype=np.uint8), mode)
     if result is None:
         raise ValueError(f"Cannot decode {path}")
     return result
@@ -86,6 +90,9 @@ class CameraBuffers:
         self.root, self.cam_id, self.decode_mode = path, index, decode
         self.people = people
         self.masks = mask_folder(path)
+        # Cache only proven empty masks and compare the entire encoded image.
+        # Valid across remaps, threads and frames. Bound memory for unusual datasets.
+        self.empty_masks = set()
         self.size_wh, self.k, self.d, ext, self.source_wh = calibration(path, index, scale)
         self.WIDTH, self.HEIGHT = self.size_wh
         self.cam_to_worlds = torch.from_numpy((ego @ ext).astype(np.float32))
@@ -96,16 +103,28 @@ class CameraBuffers:
         self.depth = [None] * len(ego)
         self.ray_sets = [None] * len(ego)
         self.reduction = cv2.IMREAD_REDUCED_COLOR_4 if scale <= 0.25 else cv2.IMREAD_REDUCED_COLOR_2
+        if decode == "area":
+            self.reduction = cv2.IMREAD_COLOR
 
     def decode(self, t):
         name = f"{t:03d}_{self.cam_id}"
 
-        def mask(path, nearest=False):
-            arr = read_pixels(path, cv2.IMREAD_GRAYSCALE)
-            arr = cv2.resize(
-                arr, self.size_wh, interpolation=cv2.INTER_NEAREST if nearest else cv2.INTER_AREA
-            )
-            return cv2.remap(arr, *self.maps, interpolation=cv2.INTER_LINEAR) > 0
+        def mask(path, bit):
+            encoded = path.read_bytes()
+            if encoded in self.empty_masks:
+                return
+            arr = cv2.imdecode(np.frombuffer(encoded, np.uint8), cv2.IMREAD_GRAYSCALE)
+            if arr is None:
+                raise ValueError(f"Cannot decode {path}")
+            if cv2.countNonZero(arr) == 0:
+                if len(encoded) <= 65536 and len(self.empty_masks) < 16:
+                    self.empty_masks.add(encoded)
+                return
+            interp = cv2.INTER_NEAREST if bit == 1 else cv2.INTER_AREA
+            arr = cv2.resize(arr, self.size_wh, interpolation=interp)
+            arr = cv2.remap(arr, *self.maps, interpolation=cv2.INTER_LINEAR)
+            cv2.threshold(arr, 0, bit, cv2.THRESH_BINARY, dst=arr)
+            cv2.bitwise_or(self.mask_bits[t], arr, dst=self.mask_bits[t])
 
         path = self.root / "images" / (name + ".jpg")
         if self.decode_mode == "pil":
@@ -117,12 +136,11 @@ class CameraBuffers:
                 bgr = cv2.resize(bgr, self.size_wh, interpolation=cv2.INTER_AREA)
             rgb = cv2.cvtColor(bgr, cv2.COLOR_BGR2RGB)
         cv2.remap(rgb, *self.maps, interpolation=cv2.INTER_LINEAR, dst=self.rgb[t])
-        sky = mask(self.root / "sky_masks" / (name + ".png"), True)
-        dyn = mask(self.masks / "all" / (name + ".png"))
-        self.mask_bits[t] = sky.astype(np.uint8) | (dyn.astype(np.uint8) << 1)
+        self.mask_bits[t].fill(0)
+        mask(self.root / "sky_masks" / (name + ".png"), 1)
+        mask(self.masks / "all" / (name + ".png"), 2)
         if self.people:
-            human = mask(self.masks / "human" / (name + ".png"))
-            self.mask_bits[t] |= human.astype(np.uint8) << 2
+            mask(self.masks / "human" / (name + ".png"), 4)
 
 
 def actors(path, frames, origin, smpl_model):
@@ -174,15 +192,22 @@ def actors(path, frames, origin, smpl_model):
     return objects, human
 
 
-def project_frame(path, t, ego, cameras, objects, seed, projector=None):
+def project_frame(path, t, ego, cameras, objects, seed, projector=None, support_radius=0):
     binary = path / "lidar" / f"{t:03d}.bin"
     if binary.is_file():
         a = np.fromfile(binary, np.float32)
     else:
         a = np.frombuffer(zlib.decompress(binary.with_suffix(".bin.gz").read_bytes(), 31), dtype=np.float32)
-    xyz = a.reshape(-1, 14)[:, 3:6]
-    raw = len(xyz)
-    xyz = xyz[(xyz[:, 0] > -2) & (xyz[:, 0] < 80)]
+    records = a.reshape(-1, 14)
+    raw = len(records)
+    if projector is not None:
+        from _instantdrive import crop_lidar
+
+        gathered, keep = crop_lidar(records)
+        xyz = gathered[:keep]
+    else:
+        xyz = records[:, 3:6]
+        xyz = xyz[(xyz[:, 0] > -2) & (xyz[:, 0] < 80)]
     xyz = np.ascontiguousarray(xyz @ ego[:3, :3].T + ego[:3, 3], dtype=np.float32)
     rgb = np.zeros_like(xyz, dtype=np.uint8)
     visible = np.zeros(len(xyz), bool)
@@ -233,22 +258,33 @@ def project_frame(path, t, ego, cameras, objects, seed, projector=None):
             for j, ind in zip(ids, np.split(order, start[1:])):
                 parts[active[j]] = (local[ind], rgb[seen[ind]])
             bits[seen[found]] |= 16
+            if support_radius:
+                from _instantdrive import track_support
+
+                actors_xyz = pos[found]
+                for cam in cameras:
+                    pose = cam.cam_to_worlds[t].numpy()
+                    uvz = (actors_xyz - pose[:3, 3]) @ (cam.k @ pose[:3, :3].T).T
+                    track_support(uvz, cam.depth[t], cam.mask_bits[t], support_radius)
     static = seen[bits[seen] == 0]
     if len(static) > 50000:
         static = np.random.default_rng(seed + t).choice(static, 50000, replace=False)
     return xyz[static], rgb[static], parts, [raw, len(xyz), len(seen)]
 
 
-def pack_rays(depth, labels, max_matte, seed):
+def pack_rays(depth, labels, max_matte, seed, gather=None):
     """Keep every valid nearest-depth sample and stratify the moving silhouette region."""
     rng = np.random.default_rng(seed)
     flat = depth.reshape(-1)
-    pixels = np.flatnonzero((flat > 0.01) & (flat < 80.0)).astype(np.int32)
+    if gather is None:
+        pixels = np.flatnonzero((flat > 0.01) & (flat < 80.0)).astype(np.int32)
+        dynamic = bool((labels & 10).any())
+    else:
+        pixels, dynamic = gather(depth, labels)
     rng.shuffle(pixels)
-    moving = labels & 2
-    dynamic = bool(moving.any())
     matte = np.empty(0, dtype=np.int32)
     if max_matte and dynamic:
+        moving = labels & 10
         ring = cv2.dilate(moving, np.ones((9, 9), dtype=np.uint8))
         matte = np.flatnonzero(ring)
         if len(matte) > max_matte:
@@ -262,7 +298,8 @@ def pack_rays(depth, labels, max_matte, seed):
     rays[:m, 0] = pixels
     rays[:m, 1] = flat[pixels].view(np.int32)
     rays[m:, 0] = matte
-    rays[m:, 1] = (moving.reshape(-1)[matte] > 0).astype(np.float32).view(np.int32)
+    if len(matte):
+        rays[m:, 1] = (moving.reshape(-1)[matte] > 0).astype(np.float32).view(np.int32)
     return rays, m, dynamic
 
 
@@ -316,15 +353,19 @@ def prepare(a):
     objects, human = actors(path, frames, origin, a.smpl_model)
     cameras = [CameraBuffers(path, j, poses, a.scale, a.people, a.decode) for j in range(5)]
 
-    from _instantdrive import project_cloud
+    from _instantdrive import project_cloud, ray_indices
 
     def frame(t):
         for cam in cameras:
             cam.decode(t)
-        points = project_frame(path, t, ego[t], cameras, objects, a.seed, project_cloud)
+        points = project_frame(path, t, ego[t], cameras, objects, a.seed, project_cloud, a.support_radius)
         for j, cam in enumerate(cameras):
             cam.ray_sets[t] = pack_rays(
-                cam.depth[t], cam.mask_bits[t], a.matte_rays if a.matte_weight else 0, a.seed + 5 * t + j
+                cam.depth[t],
+                cam.mask_bits[t],
+                a.matte_rays if a.matte_weight else 0,
+                a.seed + 5 * t + j,
+                ray_indices,
             )
             cam.depth[t] = None
         return points

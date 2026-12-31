@@ -1,0 +1,356 @@
+"""Round-trip and edit 3DGS scenes without a CUDA build or dataset."""
+
+import json
+import tempfile
+import unittest
+from pathlib import Path
+
+import numpy as np
+import torch
+
+from instantdrive import ply
+from instantdrive.checkpoint import FORMAT, validate, write_json
+from instantdrive.layer_motion import local_positions, world_layer
+from instantdrive.layers import compose_layers, export_layers, original_visibility, save_composition
+
+
+def scene():
+    n, frames, objects, knots = 93, 4, 2, 3
+    rng = np.random.default_rng(7349)
+
+    def values(*shape):
+        return torch.from_numpy((rng.standard_normal(shape) * 0.1).astype(np.float32))
+
+    t = {
+        "xyz": values(n, 3),
+        "dc": values(n, 1, 3),
+        "scaling": values(n, 3),
+        "rotation": torch.eye(4)[0].repeat(n, 1),
+        "opacity": values(n, 1),
+        "sh_rest": torch.from_numpy(ply.pack(values(n, 45).numpy())),
+        "view": torch.eye(4).repeat(5 * frames, 1, 1),
+        "center": values(5 * frames, 3),
+        "reference": torch.eye(4).repeat(5 * frames, 1, 1),
+        "k": values(5 * frames, 8),
+        "affine": values(5 * frames, 12),
+        "sky": values(6, 4, 4, 3),
+        "poses": torch.eye(4).repeat(frames, objects, 1, 1),
+        "valid": torch.tensor([[True, False], [True, True], [False, True], [True, True]]),
+        "inv_height": torch.ones(objects),
+        "field": values(1, 3, knots, 3, 3),
+        "joints": torch.empty(0, 6890, 4, dtype=torch.int32),
+        "binding": torch.empty(0, 6890, 4, 4),
+        "bones": torch.empty(frames, 0, 24, 3, 4),
+        "temporal_rgb": values(5, 54, 3),
+    }
+    t["view"][:, 2, 3] = torch.arange(5 * frames)
+    t["poses"][:, 0, 0, 3] = torch.arange(frames)
+    t["xyz"][17] = 0
+    state = {
+        "format": FORMAT,
+        "scene": "007",
+        "frames": frames,
+        "cameras": [{"id": i, "width": 512, "height": 317} for i in range(5)],
+        "sh_degree": 3,
+        "extent": 18.0,
+        "compact_box_mult": 0.68,
+        "offsets": [0, 17, 54],
+        "tracks": [
+            {"id": 12, "kind": "Vehicle", "node": "RigidNodes", "points": 17, "active_frames": 3},
+            {"id": 2, "kind": "Pedestrian", "node": "DeformableNodes", "points": 37, "active_frames": 3},
+        ],
+        "dimensions": [2, 1, 1, 0, 17, 2, knots, 3],
+        "tensors": t,
+    }
+    validate(state)
+    return state
+
+
+class Layers(unittest.TestCase):
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.root = Path(tmp.name)
+        self.layers = self.root / "layers"
+        self.original = scene()
+        torch.save(self.original, self.root / "model.pt")
+        export_layers(self.root, self.layers, 3)
+        # The exported folder must not depend on a source checkpoint or data path.
+        (self.root / "model.pt").unlink()
+        self.manifest = self.layers / "layers.json"
+        self.info = json.loads(self.manifest.read_text(encoding="utf8"))
+
+    def test_independent_roundtrip(self):
+        out = compose_layers(self.manifest)
+        self.assertEqual(set(self.original["tensors"]), set(out["tensors"]))
+        for k, x in self.original["tensors"].items():
+            self.assertTrue(torch.equal(x, out["tensors"][k]), k)
+        self.assertEqual(len(ply.read_ply(self.layers / "static.ply")), 39)
+        snap = ply.read_ply(self.layers / "dynamic.ply")
+        self.assertEqual(len(snap), 54)
+        self.assertEqual(self.info["snapshot"]["frame"], 3)
+        np.testing.assert_array_equal(snap[17:], world_layer(out, 1, 3))
+        save_composition(out, self.root / "new")
+        with self.assertRaises(FileExistsError):
+            export_layers(self.root / "new", self.layers)
+
+    def test_motion_and_color_at_last_frame(self):
+        t = self.original["tensors"]
+        world = world_layer(self.original, 0, 3)
+        np.testing.assert_allclose(world[:, :3], t["xyz"][:17].numpy() + [3.0, 0, 0], atol=1e-6)
+        expected = t["dc"][:17, 0].numpy() + t["temporal_rgb"][-1, :17].numpy() / np.float32(
+            0.28209479177387814
+        )
+        np.testing.assert_allclose(world[:, 6:9], expected, atol=1e-6)
+        for f, k in [(0, 0), (3, 2)]:
+            p = local_positions(self.original, 1, f)
+            np.testing.assert_allclose(p[0], t["field"][0, :, k, 1].sum(0), atol=1e-6)
+
+    def test_edit_and_restore(self):
+        out = compose_layers(self.layers, hide=[2], move=[(12, 1, 2, 3)], yaw=[(12, 90)])
+        poses = out["tensors"]["poses"]
+        np.testing.assert_allclose(poses[0, 0, :3, 3], [1, 2, 3])
+        np.testing.assert_allclose(poses[0, 0, :3, 0], [0, 1, 0], atol=1e-6)
+        self.assertTrue(torch.equal(poses[:, 1], self.original["tensors"]["poses"][:, 1]))
+        self.assertTrue(torch.equal(out["tensors"]["appearance_poses"], self.original["tensors"]["poses"]))
+        self.assertFalse(out["tensors"]["valid"][:, 1].any())
+        self.assertTrue(torch.equal(original_visibility(out), self.original["tensors"]["valid"]))
+        save_composition(out, self.root / "edited", 0)
+        export_layers(self.root / "edited", self.root / "saved")
+        saved = self.root / "saved" / "layers.json"
+        info = json.loads(saved.read_text())
+        info["actors"][1]["enabled"] = True
+        write_json(saved, info)
+        restored = compose_layers(saved)
+        self.assertTrue(torch.equal(restored["tensors"]["valid"], self.original["tensors"]["valid"]))
+        self.assertTrue(torch.equal(restored["tensors"]["poses"], poses))
+        self.assertNotIn("hidden_tracks", restored)
+        self.assertTrue(
+            torch.equal(restored["tensors"]["appearance_poses"], self.original["tensors"]["poses"])
+        )
+
+    def test_filters_and_trajectory(self):
+        row = self.info["actors"][1]
+        path = self.layers / row["trajectory"]
+        frames = json.loads(path.read_text())
+        frames[1]["visible"] = False
+        frames[2]["object_to_world"][1][3] = 1.25
+        write_json(path, frames)
+        solo = compose_layers(self.layers, only=[2])
+        self.assertEqual(len(solo["tensors"]["xyz"]), 54)
+        self.assertFalse(solo["tensors"]["sky"].any())
+        self.assertFalse(solo["tensors"]["valid"][:, 0].any())
+        self.assertFalse(solo["tensors"]["valid"][1, 1])
+        self.assertEqual(solo["tensors"]["poses"][2, 1, 1, 3], 1.25)
+        self.assertFalse(compose_layers(self.layers, static_only=True)["tensors"]["valid"].any())
+        with self.assertRaises(ValueError):
+            compose_layers(self.layers, only=[2], hide=[2])
+        with self.assertRaises(ValueError):
+            compose_layers(self.layers, move=[(555, 0, 0, 0)])
+
+    def test_edit_ply_and_remove_actor_points(self):
+        path = self.layers / "actors" / "00012.ply"
+        v = ply.read_ply(path)
+        v[1, 6] = -0.826
+        v[2, 9] = 0.421
+        path.unlink()
+        ply.write_ply(path, len(v) - 1, [v[1:]])
+        state = compose_layers(self.layers)
+        t = state["tensors"]
+        self.assertEqual(state["offsets"], [0, 16, 53])
+        self.assertEqual(state["dimensions"][4], 16)
+        self.assertTrue(torch.equal(t["temporal_rgb"], self.original["tensors"]["temporal_rgb"][:, 1:]))
+        self.assertAlmostEqual(t["dc"][0, 0, 0].item(), -0.826, places=6)
+        self.assertAlmostEqual(ply.unpack(t["sh_rest"].numpy(), 1, 2)[0, 0], 0.421, delta=0.004)
+        self.assertTrue(torch.equal(t["xyz"], self.original["tensors"]["xyz"][1:]))
+
+    def test_static_brush_and_replay(self):
+        from instantdrive.static_edits import SH_C0, operation
+
+        # A large first brush overlaps every actor. The offset must keep them immutable.
+        changes = {
+            "scene": "007",
+            "static": [
+                operation([0, 0, 0], 2, (0, 3, 0), (0.06, -0.2, 0.1)),
+                operation([0, 3, 0], 2, hidden=True),
+            ],
+        }
+        path = self.root / "paint.json"
+        write_json(path, changes)
+        source = self.original["tensors"]
+        t = compose_layers(self.layers, static_edits=path)["tensors"]
+        for k in ("xyz", "dc", "opacity", "rotation", "scaling"):
+            self.assertTrue(torch.equal(t[k][:54], source[k][:54]), k)
+        self.assertTrue(torch.equal(t["sh_rest"], source["sh_rest"]))
+        torch.testing.assert_close(t["xyz"][54:], source["xyz"][54:] + torch.tensor([0, 3, 0]))
+        torch.testing.assert_close(
+            t["dc"][54:], source["dc"][54:] + torch.tensor([0.06, -0.2, 0.1]) / SH_C0
+        )
+        self.assertTrue((t["opacity"][54:] == -24.0).all())
+        pristine = compose_layers(self.layers)["tensors"]
+        self.assertTrue(torch.equal(pristine["xyz"], source["xyz"]))
+        with self.assertRaises(ValueError):
+            compose_layers(self.layers, dynamic_only=True, static_edits=path)
+        for invalid in (
+            {"scene": "001", "static": []},
+            [operation([8, 9, 10], 0.001)],
+            [{"center_m": [0, 0, 0], "radius_m": float("nan")}],
+            [{"center_m": [0, 0, 0], "radius_m": 1, "hidden": "no"}],
+        ):
+            with self.subTest(invalid=invalid), self.assertRaises(ValueError):
+                compose_layers(self.layers, static_edits=invalid)
+
+    def test_combined_changes(self):
+        from instantdrive.static_edits import operation
+
+        doc = {
+            "scene": "007",
+            "static": [operation((0, 0, 0), 1, hidden=True)],
+            "changes": [
+                {"id": 12, "translation_m": [2, -1, 0], "yaw_deg": 15, "hidden": False},
+                {"id": 2, "translation_m": [0, 0, 0], "yaw_deg": 0, "hidden": True},
+            ],
+        }
+        path = self.root / "changes.json"
+        write_json(path, doc)
+        replay = compose_layers(self.layers, changes=path)
+        control = compose_layers(
+            self.layers, hide=[2], move=[(12, 2, -1, 0)], yaw=[(12, 15)], static_edits=doc
+        )
+        for key, value in control["tensors"].items():
+            self.assertTrue(torch.equal(replay["tensors"][key], value), key)
+        with self.assertRaises(ValueError):
+            compose_layers(self.layers, changes=path, move=[(12, 1, 0, 0)])
+        doc["changes"][0]["id"] = 2
+        with self.assertRaises(ValueError):
+            compose_layers(self.layers, changes=doc)
+
+    def test_keyframes_and_track_gaps(self):
+        from instantdrive.layers import motion_curve
+
+        keys = [[0, 0.0, 0.0, 0.0, 170.0], [2, 2.0, -2.0, 0.0, -170.0]]
+        curve = motion_curve(keys, 4)
+        np.testing.assert_allclose(curve[1], [1.0, -1.0, 0.0, -180.0])
+        np.testing.assert_allclose(curve[-1], keys[1][1:])
+        edit = {"id": 12, "hidden": False, "translation_m": [2, 0, 0], "yaw_deg": 0, "keyframes": keys}
+        doc = {"scene": "007", "static": [], "changes": [edit]}
+        after = compose_layers(self.layers, changes=doc)["tensors"]
+        np.testing.assert_allclose(after["poses"][:, 0, 0, 3], [2.0, 4.0, 2.0, 7.0])
+        np.testing.assert_allclose(after["poses"][:, 0, 1, 3], [0.0, -1.0, 0.0, -2.0])
+        self.assertFalse(after["valid"][2, 0])
+        self.assertAlmostEqual(float(after["poses"][1, 0, 0, 0]), -1.0)
+        self.assertEqual(keys[1][-1], -170.0)
+        for bad in [
+            keys[::-1],
+            keys + keys,
+            [[-1, 0, 0, 0, 0]],
+            [[4, 0, 0, 0, 0]],
+            [[1.5, 0, 0, 0, 0]],
+            [[1, 0, 0, 0, np.nan]],
+        ]:
+            with self.subTest(keys=bad), self.assertRaises(ValueError):
+                motion_curve(bad, 4)
+
+    def test_road_copy(self):
+        from instantdrive.road import _append, _intersect, _plane, _surface
+
+        x, y = np.mgrid[-9:9:0.5, -9:9:0.5]
+        xyz = np.stack((x, y, 0.02 * x - 0.014 * y), axis=-1).reshape(-1, 3)
+        center = np.asarray([0.0, 0.0, 1.8])
+        plane = _plane(xyz, center, np.asarray([4, 0, 0]), 0.05)
+        np.testing.assert_allclose(plane, [0.02, -0.014, 0.0], atol=1.0e-6)
+        trace = _intersect(
+            center,
+            np.array([[110, 0, 10], [0, 110, 7], [0, 0, 1]]),
+            np.array([[0, 0, 1], [-1, 0, 0], [0, -1, 0]]),
+            plane,
+        )
+        y, x = np.mgrid[:36, :27]
+        pts, d = trace(x, y)
+        keep = (d > 4) & (d < 18)
+        np.testing.assert_allclose(pts[keep, 2], pts[keep, 0] * 0.02 - pts[keep, 1] * 0.014, atol=1e-6)
+        patch = _surface(trace, keep, np.ones((*keep.shape, 3)) * 0.28, np.zeros(12), d)
+        self.assertGreater(len(patch), 64)
+        drop = np.zeros(39, dtype=bool)
+        drop[:5] = True
+        result = _append(self.original, drop, patch)
+        t = result["tensors"]
+        self.assertTrue(torch.equal(t["xyz"][:93], self.original["tensors"]["xyz"]))
+        self.assertTrue(torch.equal(t["opacity"][:54], self.original["tensors"]["opacity"][:54]))
+        self.assertTrue((t["opacity"][54:59] == -24.0).all())
+        self.assertEqual(len(t["xyz"]), len(patch) + 93)
+        rest = ply.unpack(t["sh_rest"].numpy(), 0, len(t["xyz"]))
+        np.testing.assert_array_equal(
+            rest[:93], ply.unpack(self.original["tensors"]["sh_rest"].numpy(), 0, 93)
+        )
+        self.assertFalse(rest[93:].any())
+        save_composition(result, self.root / "testroad")
+        export_layers(self.root / "testroad", self.root / "roadlayers")
+        rebuilt = compose_layers(self.root / "roadlayers")
+        for k, v in t.items():
+            self.assertTrue(torch.equal(v, rebuilt["tensors"][k]), k)
+
+    def test_actor_brush_is_local(self):
+        from instantdrive.static_edits import SH_C0, operation
+
+        original = self.original["tensors"]
+        doc = {
+            "scene": self.original["scene"],
+            "changes": [],
+            "static": [],
+            "actor_brushes": [
+                dict(id=12, **operation([0, 0, 0], 100, (0.0, 1.0, 2.0), (0.2, 0, 0))),
+                dict(id=2, **operation([0, 0, 0], 100, hidden=True)),
+            ],
+        }
+        changed = compose_layers(self.layers, changes=doc)
+        t = changed["tensors"]
+        self.assertTrue(torch.equal(t["xyz"][17:], original["xyz"][17:]))
+        self.assertTrue(torch.equal(t["dc"][17:], original["dc"][17:]))
+        self.assertTrue(torch.equal(t["opacity"][:17], original["opacity"][:17]))
+        self.assertTrue(torch.equal(t["opacity"][54:], original["opacity"][54:]))
+        self.assertTrue((t["opacity"][17:54] == -24).all())
+        torch.testing.assert_close(t["dc"][:17, 0, 0], original["dc"][:17, 0, 0] + 0.2 / SH_C0)
+        torch.testing.assert_close(t["xyz"][:17], original["xyz"][:17] + torch.tensor([0.0, 1.0, 2.0]))
+        self.assertTrue(torch.equal(t["poses"], original["poses"]))
+        self.assertTrue(torch.equal(t["sh_rest"], original["sh_rest"]))
+        save_composition(changed, self.root / "local")
+        export_layers(self.root / "local", self.root / "local_layers")
+        copy = compose_layers(self.root / "local_layers")
+        for name, value in t.items():
+            self.assertTrue(torch.equal(value, copy["tensors"][name]), name)
+        doc["actor_brushes"][0]["id"] = 999
+        with self.assertRaisesRegex(ValueError, "known integer actor"):
+            compose_layers(self.layers, changes=doc)
+        doc["actor_brushes"] = [dict(id=2, **operation([99, 98, 97], 0.001))]
+        with self.assertRaisesRegex(ValueError, "No Gaussian"):
+            compose_layers(self.layers, changes=doc)
+
+    def test_thin_axis_roundtrip(self):
+        # An older trained Gaussian can have a numerically flat axis.
+        path = self.root / "thin.ply"
+        data = ply.read_ply(self.layers / "static.ply")
+        scales = data[:, ply.FIELDS["scaling"]]
+        scales[:3, 2] = [-40.043, -67.7, -128.578]
+        ply.write_ply(path, len(data), [data])
+        np.testing.assert_array_equal(ply.read_ply(path), data)
+        scales[0, 0] = 46.0
+        large = self.root / "overflow.ply"
+        ply.write_ply(large, len(data), [data])
+        with self.assertRaisesRegex(ValueError, "log scales"):
+            ply.read_ply(large)
+        data[0, 0] = np.nan
+        with self.assertRaisesRegex(ValueError, "Invalid Gaussian"):
+            ply.write_ply(self.root / "nan.ply", len(data), [data])
+
+    def test_file_checks(self):
+        with self.assertRaises(ValueError):
+            compose_layers(self.layers, move=[(12, np.inf, 0, 0)])
+        write_json(self.root / "outside.json", {})
+        self.info["actors"][0]["trajectory"] = "../outside.json"
+        write_json(self.manifest, self.info)
+        with self.assertRaisesRegex(ValueError, "within"):
+            compose_layers(self.layers)
+        path = self.layers / "dynamic.ply"
+        path.write_bytes(path.read_bytes()[:-1])
+        self.assertRaises(ValueError, ply.read_ply, path)

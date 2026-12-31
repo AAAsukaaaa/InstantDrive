@@ -11,6 +11,43 @@ from time import perf_counter
 from .profiles import PROFILES, configure
 
 
+def _editing(cmd):
+    group = cmd.add_mutually_exclusive_group()
+    group.add_argument("--static-only", action="store_true", help="Hide all tracked actors")
+    group.add_argument("--dynamic-only", action="store_true", help="All active actors over black")
+    group.add_argument(
+        "--only", type=int, nargs="+", default=[], metavar="ID", help="Selected actors over black"
+    )
+    cmd.add_argument(
+        "--changes", type=Path, help="Apply a changes.json from the editor to its input layers"
+    )
+    cmd.add_argument("--static-edits", type=Path, help="JSON brush operations on the static Gaussians")
+    cmd.add_argument("--hide", type=int, nargs="+", default=[], metavar="ID")
+    cmd.add_argument(
+        "--move",
+        action="append",
+        nargs=4,
+        default=[],
+        metavar=("ID", "DX", "DY", "DZ"),
+        help="Add a world-space offset in metres to one actor, repeatable",
+    )
+    cmd.add_argument(
+        "--yaw",
+        action="append",
+        nargs=2,
+        default=[],
+        metavar=("ID", "DEGREES"),
+        help="Rotate one actor around world +Z at its own origin, repeatable",
+    )
+
+
+def _changes(args):
+    return {
+        k: getattr(args, k)
+        for k in ("static_only", "dynamic_only", "only", "hide", "move", "yaw", "static_edits", "changes")
+    }
+
+
 def parser():
     cli = argparse.ArgumentParser(
         prog="instantdrive", description="Joint CUDA reconstruction of Waymo driving scenes."
@@ -30,7 +67,7 @@ def parser():
     fit.add_argument(
         "--input-cache", type=Path, help="Opt-in private cache for repeat fits on unchanged inputs"
     )
-    fit.add_argument("--decode", choices=("fast", "pil"), default="fast")
+    fit.add_argument("--decode", choices=("fast", "pil", "area"), default="fast")
     fit.add_argument(
         "--smpl-model",
         type=Path,
@@ -39,10 +76,42 @@ def parser():
     fit.add_argument(
         "--verify", action="store_true", help="Save 15 post-training renders for an independent reload test"
     )
+    fit.add_argument(
+        "--layers",
+        action=argparse.BooleanOptionalAction,
+        default=None,
+        help="Also export editable 3DGS layers (default for turbo960)",
+    )
+    split = commands.add_parser(
+        "export-layers", help="Split a checkpoint into editable 3DGS and motion files"
+    )
+    split.add_argument("model", type=Path, help="model.pt or run directory")
+    split.add_argument("--output", "-o", type=Path, required=True, help="New layer folder")
+    split.add_argument("--frame", type=int, help="Timestamp for the dynamic.ply preview")
+    edit = commands.add_parser("edit", help="Open a local CUDA preview and edit tracks interactively")
+    edit.add_argument("model", type=Path, help="Layer folder or layers.json")
+    edit.add_argument("--output", "-o", type=Path, help="Parent folder for new scene copies")
+    edit.add_argument("--frame", type=int, help="Initial frame")
+    edit.add_argument("--camera", type=int, choices=range(5), default=0)
+    edit.add_argument("--actor", type=int, help="Initially selected track ID")
+    road = commands.add_parser("estimate-road", help="Optional road estimate in a separate editable scene")
+    road.add_argument("model", type=Path, help="Unmoved, unhidden checkpoint or layers")
+    road.add_argument("--actor", type=int, required=True, help="ID of a vehicle on a flat road")
+    road.add_argument("--frame", type=int, required=True)
+    road.add_argument("--camera", type=int, choices=range(5), default=0)
+    road.add_argument(
+        "--output", "-o", type=Path, required=True, help="New directory for the estimated copy"
+    )
+    compose = commands.add_parser("compose", help="Build a standalone model.pt from edited layers")
+    compose.add_argument("model", type=Path, help="Layer folder or layers.json")
+    compose.add_argument("--output", "-o", type=Path, required=True, help="New directory")
+    compose.add_argument("--frame", type=int, help="Also bake dynamic.ply at this timestamp")
+    _editing(compose)
     draw = commands.add_parser(
         "render", help="Render or evaluate a trained model without the source projects"
     )
-    draw.add_argument("model", type=Path, help="model.pt or the run folder")
+    draw.add_argument("model", type=Path, help="model.pt, run directory or editable layer folder")
+    _editing(draw)
     draw.add_argument("--output", "-o", type=Path, required=True)
     draw.add_argument("--camera", type=int, nargs="+", choices=range(5), default=[0])
     draw.add_argument("--frames", type=int, nargs="+", help="Frame IDs, default is the full sequence")
@@ -72,6 +141,26 @@ def main():
         backend = load(args.verbose, args.rebuild)
         print(f"InstantDrive backend ready in {perf_counter() - start:.2f} s at {backend.__file__}")
         return
+    if args.command == "export-layers":
+        from .layers import export_layers
+
+        export_layers(args.model, args.output, args.frame)
+        return
+    if args.command == "estimate-road":
+        from .road import estimate
+
+        estimate(args)
+        return
+    if args.command == "edit":
+        from .editor import open_editor
+
+        open_editor(args)
+        return
+    if args.command == "compose":
+        from .layers import compose_layers, save_composition
+
+        save_composition(compose_layers(args.model, **_changes(args)), args.output, args.frame)
+        return
     if args.command == "train":
         from .waymo import resolve_scene
 
@@ -92,17 +181,36 @@ def main():
         if args.workers is not None and args.workers < 1:
             raise ValueError("--workers must be positive")
         configure(args)
+        if args.layers is None:
+            args.layers = args.profile == "turbo960"
         load()
         from .train import train
 
         args.output.mkdir(parents=True, exist_ok=True)
         with tempfile.TemporaryDirectory(prefix="inputs-", dir=args.output) as temp:
             args.cache = Path(temp)
-            train(args, start)
+            report = train(args, start)
+        if args.layers:
+            from .checkpoint import write_json
+            from .layers import export_layers
+
+            layers = export_layers(args.output, args.output / "layers")
+            report.update(
+                layers_export_sec=layers["export_sec"], wall_with_layers_sec=perf_counter() - start
+            )
+            write_json(args.output / "train.json", report)
     else:
         if args.model.is_dir():
-            args.model = args.model / "model.pt"
+            layer = args.model / "layers.json"
+            args.model = layer if layer.is_file() else args.model / "model.pt"
         args.model = args.model.resolve(strict=True)
+        if args.command == "render":
+            if args.model.name == "layers.json":
+                from .layers import compose_layers
+
+                args.model = compose_layers(args.model, **_changes(args))
+            elif any(_changes(args).values()):
+                raise ValueError("Pass an exported layer folder to render with edits")
         from .render import render, verify
 
         if args.command == "verify":

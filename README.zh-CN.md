@@ -1,6 +1,6 @@
 # InstantDrive
 
-[English](README.md) · [性能与测量口径](docs/benchmarks.md) · [实现说明](docs/architecture.md)
+[English](README.md) · [性能与测量口径](docs/benchmarks.md) · [实现说明](docs/architecture.md) · [分层编辑](docs/editing.zh-CN.md)
 
 InstantDrive 用五路相机图像、激光雷达和目标轨迹重建动态驾驶场景。背景、车辆、行人、骑行者、相机位姿、天空和颜色校正共用一个 CUDA 训练过程。训练后可单独加载 `model.pt` 渲染。源码已包含所需的 CUDA 算子，不需要另行安装 InstantGS 或 DriveStudio。
 
@@ -26,7 +26,7 @@ python -m unittest discover -s tests -v
 
 首次构建会编译扩展，之后根据源码、Python、PyTorch 和显卡架构复用已有结果。缓存目录默认是 `~/.cache/instantdrive`，可用 `INSTANTDRIVE_BUILD_DIR` 指定。编译内存不足时将 `MAX_JOBS` 设为 2。更换工具链后可运行 `python -m instantdrive build --rebuild`。
 
-如需在没有数据集的机器上检查 CUDA 全流程，可运行以下测试。它会在临时目录生成包含车辆、行人和骑行者的 8 帧五路样例，完成 1,600 次更新并验证独立重载和 PNG 导出。
+如需在没有数据集的机器上检查 CUDA 全流程，可运行以下测试。它会在临时目录生成包含车辆、行人和骑行者的 8 帧五路样例，覆盖 1,600 步、2,100 步和 5,200 步的短训练测试，检查独立重载、PNG 导出、CUDA 缓冲区与分层编辑。
 
 ```powershell
 $env:INSTANTDRIVE_TEST_CUDA = '1'
@@ -77,6 +77,7 @@ python -m instantdrive render outputs\066 --camera 0 1 2 3 4 --evaluate $Data --
 | 配置 | 训练宽度 | 更新次数 | 静态初始点上限 | 总高斯上限 |
 | --- | ---: | ---: | ---: | ---: |
 | `quality` | 960 | 41,400 | 900,000 | 3,600,000 |
+| `turbo960` | 960 | 41,400 | 572,000 或 906,000 | 935,000 或 1,735,000 |
 | `fast960` | 960 | 41,400 | 596,000 或 840,000 | 880,000 或 1,390,000 |
 | `quality8` | 960 | 41,400 | 900,000 | 2,000,000 |
 | `laptop` | 640 | 16,000 | 300,000 | 1,050,000 |
@@ -84,11 +85,29 @@ python -m instantdrive render outputs\066 --camera 0 1 2 3 4 --evaluate $Data --
 
 `auto` 按启动时可用显存选择配置。可用 13 GiB 以上优先使用 `quality`，可用 5,000 MiB 以上使用 `laptop`，可用 3,100 MiB 以上使用 `compact`。这是根据约 200 帧场景估算的容量，桌面使用和其他 GPU 任务也会影响实际余量。所有配置均使用完整时间序列和五个相机。想为其他应用多留显存，可指定 `--profile compact`。建议配备 32 GB 系统内存。
 
-### 全画幅 960 像素训练
+### 可编辑的 960 像素重建
+
+在 8 GB 显卡上需要重建和编辑时，选用 `turbo960`。它默认保存可重新组合的高斯层。已有模型也能直接导出分层。桌面编辑器使用 Pillow、Python 的 Tk 组件和 NVIDIA GPU。没有图形桌面时可以用命令行合成和导出。
+
+```powershell
+$Data = 'D:\datasets\waymo_processed'
+$Run = 'outputs\066_turbo'
+python -m instantdrive train --data $Data --scene 066 --profile turbo960 -o $Run --verify
+python -m instantdrive verify $Run
+python -m instantdrive edit "$Run\layers" --actor 52 --camera 0 --frame 0
+```
+
+- 在“合成”视图左击目标编号，调整位置、朝向、可见性，或设置关键帧。右键可以移动、改色或隐藏静态区域。在“所选”视图中右键可单独编辑目标上的高斯。Ctrl+S 保存独立副本。
+- `layers/static.ply` 是静态背景。`layers/actors/` 按真实 ID 保存局部高斯、轨迹和时变参数。`layers/dynamic.ply` 是单帧动态快照。保留 `layers.json` 和 `environment.pt` 用于重新合成与渲染。参见[分层编辑指南](docs/editing.zh-CN.md)。
+- 其他档位用 `--layers` 启用分层。只需检查点时用 `--no-layers`。`wall_with_layers_sec` 记录从命令初始化到分层写完的时间。使用 `--verify` 时也包含参考图生成，独立校验和视频导出另计。
+- `turbo960` 启动至少需要 5,100 MiB 可用显存。可用显存达到 5,500 MiB、轨迹不超过 8 条且目标高斯少于 32,000 时使用较大的背景预算。所有 41,400 次更新保持原生 960 像素训练宽度，训练步数不按时间截断。它调整了高阶球谐和结构损失的更新频率，局部质量与 `quality8` 或服务器配置可能有差异。
+- 对压缩的激光雷达文件，可额外安装 `python -m pip install --no-build-isolation -e ".[gzip]"` 加速解压，未安装时使用 Python 的 gzip。
+
+### 其他 960 像素配置
 
 在 RTX 4060 Laptop 8 GB 实测中，关闭输入缓存的 `fast960` 在 000 和 066 上从启动到保存分别用时 57.82 秒和 57.62 秒，整卡显存峰值为 5,618 MiB 和 4,740 MiB。两场景的原视角整图 PSNR 比服务器低 1.07 和 0.93 dB。高画质档将差距缩小到 0.27 和 0.19 dB。详见[统一 960 像素评估结果](docs/benchmarks.md#960-pixels-on-the-rtx-4060-laptop-gpu)。
 
-在 8 GB 显卡上推荐显式指定 `fast960`。41,400 次更新全部使用 960 像素宽的整图，覆盖完整时序和五路相机。Waymo 前三路尺寸为 960 × 640，左右侧相机为 960 × 443。以下命令保留原来的数据目录，并将新结果写入独立文件夹。
+需要复用原快速配置时显式指定 `fast960`。41,400 次更新全部使用 960 像素宽的整图，覆盖完整时序和五路相机。Waymo 前三路尺寸为 960 × 640，左右侧相机为 960 × 443。以下命令保留原来的数据目录，并将新结果写入独立文件夹。
 
 ```powershell
 $Data = 'D:\datasets\waymo_processed'

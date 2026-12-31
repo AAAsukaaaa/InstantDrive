@@ -175,6 +175,23 @@ class Views(CameraSet):
             self.diag,
         ]
         self.drive.extend(actors.tensors)
+        self.temporal_rgb = None
+        self.tint_knots = args.tint_knots
+        if self.tint_knots:
+            from .appearance import intervals
+
+            self.tint_layout, total = intervals(actors.valid.cpu().numpy(), actors.offsets, self.tint_knots)
+            self.drive.append(torch.from_numpy(self.tint_layout).cuda())
+            self.temporal_rgb = torch.zeros((total, 4), device="cuda")
+            self.drive.extend(
+                (
+                    self.temporal_rgb,
+                    torch.zeros_like(self.temporal_rgb),
+                    torch.zeros_like(self.temporal_rgb),
+                )
+            )
+        self.filter_variance = args.filter_variance
+        self.transmittance_stop = args.transmittance_stop
         backend.bind_actors(
             [
                 actors.count,
@@ -186,6 +203,12 @@ class Views(CameraSet):
                 stride,
                 maxpix,
                 *actors.dimensions,
+                args.sh_period,
+                args.sh_cycle_start,
+                args.tint_knots,
+                args.actor_period,
+                args.separate_until,
+                args.mix_every,
             ],
             [
                 args.depth_weight,
@@ -199,6 +222,12 @@ class Views(CameraSet):
                 args.field_lr,
                 args.joint_lr,
                 args.human_weight,
+                args.sh_gain,
+                args.filter_variance,
+                args.transmittance_stop,
+                args.support_weight,
+                args.tint_lr,
+                float(np.log(args.actor_scale_limit)) if args.actor_scale_limit else 0.0,
             ],
             self.drive,
         )

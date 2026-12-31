@@ -142,6 +142,39 @@ class GPUIntegration(unittest.TestCase):
         with self.assertRaises(ValueError):
             project(xyz, image, sky, rgb[:2], visible, bits)
 
+    def test_support_and_ray_gather(self):
+        from instantdrive.build import load
+        from instantdrive.waymo import pack_rays
+
+        gpu = load()
+        raw = np.random.default_rng(77).normal(size=(79, 14)).astype(np.float32)
+        raw[:6, 3] = [-2, 80, 79.99, -1.99, 81, 0]
+        expected = raw[(raw[:, 3] > -2) & (raw[:, 3] < 80), 3:6]
+        xyz, count = gpu.crop_lidar(raw)
+        np.testing.assert_array_equal(xyz[:count], expected)
+        self.assertRaises(ValueError, gpu.crop_lidar, raw[:, :13].copy())
+        depth = np.zeros((9, 10), np.float32)
+        depth[4, 4] = 5
+        depth[4, 5] = 1
+        depth[8, 9] = 81
+        labels = np.zeros_like(depth, np.uint8)
+        labels[3, 3] = 1
+        labels[4, 4] = 6
+        xyz = np.array([[20, 20, 5], [45, 45, 15], [-1, 0, 1]], np.float32)
+        gpu.track_support(xyz, depth, labels, 1)
+        self.assertEqual(labels[4, 4], 14)
+        self.assertEqual(labels[3, 3], 1)
+        self.assertEqual(labels[4, 5], 0)
+        self.assertEqual(labels[5, 4], 8)
+        self.assertEqual(labels[2, 2], 0)
+        new = pack_rays(depth, labels, 24, 37, gpu.ray_indices)
+        old = pack_rays(depth, labels, 24, 37)
+        self.assertEqual(new[1:], (2, True))
+        self.assertEqual(new[1:], old[1:])
+        np.testing.assert_array_equal(new[0], old[0])
+        self.assertRaises(ValueError, gpu.track_support, xyz, depth, labels[:2], 5)
+        self.assertRaises(ValueError, gpu.ray_indices, depth[:3], labels)
+
     def test_mask_round_trip(self):
         from instantdrive.build import load
 
@@ -152,7 +185,7 @@ class GPUIntegration(unittest.TestCase):
         ]
         for i, cam in enumerate(cameras):
             cam[0, :, :] = i
-            cam[-1, :, :] = rng.integers(0, 8, size=cam.shape[1:], dtype=np.uint8)
+            cam[-1, :, :] = rng.integers(0, 16, size=cam.shape[1:], dtype=np.uint8)
             cam[1, 3, 12:24] = 7
             cam[1, -1, -1] = 5
         maximum = 67 * 10
@@ -165,14 +198,14 @@ class GPUIntegration(unittest.TestCase):
                 values = []
                 for code in row:
                     if code < 0:
-                        values.extend([int(code) & 7] * 64)
+                        values.extend([int(code) & 15] * 64)
                     else:
                         data = encoded[code : code + 32]
-                        values.extend(np.stack([data & 7, data >> 4], axis=1).ravel().tolist())
+                        values.extend(np.stack([data & 15, data >> 4], axis=1).ravel().tolist())
                 np.testing.assert_equal(values[: image.size], image.ravel())
         with self.assertRaises(ValueError):
             pack(cameras, 9)
-        cameras[0][0, 0, 0] = 8
+        cameras[0][0, 0, 0] = 16
         with self.assertRaises(ValueError):
             pack(cameras, maximum)
 
@@ -213,6 +246,77 @@ class GPUIntegration(unittest.TestCase):
                 report["total_samples"],
             )
             self.assertTrue(json.loads((out / "verify.json").read_text())["passed"])
+
+    def test_turbo_layers(self):
+        import torch
+
+        from instantdrive.layers import load_model
+
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp) / "007"
+            out = Path(tmp) / "model"
+            scene = Path(tmp) / "recombined"
+            make_fixture(root)
+            cli = [sys.executable, "-m", "instantdrive"]
+            subprocess.run(
+                [
+                    *cli,
+                    "train",
+                    "--data",
+                    str(root),
+                    "-o",
+                    str(out),
+                    "--profile",
+                    "turbo960",
+                    "--steps",
+                    "5200",
+                    "--verify",
+                ],
+                check=True,
+            )
+            subprocess.run([*cli, "verify", str(out)], check=True)
+            subprocess.run(
+                [*cli, "compose", str(out / "layers"), "-o", str(scene), "--frame", "7"], check=True
+            )
+            self.assertTrue((scene / "dynamic.ply").is_file())
+            stats = json.loads((out / "train.json").read_text())
+            self.assertEqual(stats["updates_verified"], 5200)
+            self.assertGreater(stats["direct_rgb_updates"], 0)
+            self.assertEqual(stats["direct_rgb_updates"] + stats["spatial_loss_updates"], 5200)
+            self.assertEqual(stats["distinct_views"], 40)
+            self.assertEqual(stats["finite_faults"], 0)
+            self.assertEqual(stats["pixel_sampling"]["warmup_views"], 0)
+            self.assertEqual(stats["pixel_sampling"]["views_with_all_native_pixels"], 40)
+            model = load_model(out)
+            restored = load_model(scene)
+            for key, v in model["tensors"].items():
+                self.assertTrue(torch.equal(v, restored["tensors"][key]), key)
+            if "temporal_rgb" in model["tensors"]:
+                self.assertGreater(model["tensors"]["temporal_rgb"].abs().sum().item(), 0.0)
+            # Check the exact buffer used by the desktop editor, without Tk.
+            from instantdrive.actor_brush import actor_range
+            from instantdrive.editor import LiveScene
+            from instantdrive.layers import compose_layers
+            from instantdrive.static_edits import operation
+
+            live = LiveScene(out / "layers")
+            key = live.ids[0]
+            start, end, _ = actor_range(live.model, key)
+            change = dict(id=key, **operation([0, 0, 0], 100, rgb_delta=(0.3, -0.1, 0.1)))
+            self.assertEqual(live.edit_points(change), end - start)
+            live.render(2, 0, "solo", key)
+            live.render(2, 0, "source")
+            self.assertTrue(torch.equal(live.renderer.params.dc.cpu(), model["tensors"]["dc"]))
+            live.render(2, 0)
+            saved = live.save(Path(tmp) / "edited", 2)
+            reference = compose_layers(out / "layers", changes=saved / "changes.json")
+            self.assertTrue(torch.equal(reference["tensors"]["dc"], live.renderer.params.dc.cpu()))
+            self.assertTrue(torch.equal(reference["tensors"]["dc"], load_model(saved)["tensors"]["dc"]))
+            self.assertEqual(live.undo_brush(), change)
+            self.assertEqual(live.edit_points(change), end - start)
+            live.reset_track(key)
+            self.assertFalse(live.brushes)
+            self.assertTrue(torch.equal(live.renderer.params.dc.cpu(), model["tensors"]["dc"]))
 
     def test_fit_reload_render(self):
         with tempfile.TemporaryDirectory() as tmp:

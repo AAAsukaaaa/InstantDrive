@@ -20,7 +20,7 @@ namespace CudaRasterizer
 constexpr int kMinBucketShift = 4;
 constexpr int kMidBucketShift = 5;
 constexpr int kMaxBucketShift = 6;
-constexpr int kBucketWarpsPerBlock = 1;
+constexpr int kBucketWarpsPerBlock = 2;
 
 __host__ __device__ __forceinline__ int packedKeyEndBit(int packed_begin_bit)
 {

@@ -50,6 +50,8 @@ def snapshot(path, meta, scene, views, actors, compact_box_mult):
         "binding": actors.binding,
         "bones": actors.bones,
     }
+    if views.temporal_rgb is not None:
+        tensors["temporal_rgb"] = views.temporal_rgb[..., :3]
     finite = [torch.isfinite(t).all() for t in tensors.values() if t.is_floating_point()]
     if not torch.stack(finite).all().item():
         raise FloatingPointError("Non-finite model parameters")
@@ -61,11 +63,20 @@ def snapshot(path, meta, scene, views, actors, compact_box_mult):
         "sh_degree": int(g.active_sh_degree),
         "extent": scene.cameras_extent,
         "compact_box_mult": compact_box_mult,
+        "filter_variance": views.filter_variance,
+        "transmittance_stop": views.transmittance_stop,
         "tracks": actors.tracks,
         "offsets": actors.offsets,
         "dimensions": actors.dimensions,
         "tensors": {k: v.detach().contiguous().cpu() for k, v in tensors.items()},
     }
+    if views.temporal_rgb is not None:
+        from .appearance import expand_rgb
+
+        cpu = state["tensors"]
+        cpu["temporal_rgb"] = expand_rgb(
+            cpu["temporal_rgb"], views.tint_layout, views.tint_knots, actors.offsets
+        )
     temp = path.with_suffix(".tmp")
     with temp.open("xb") as fp:
         torch.save(state, fp)
@@ -121,6 +132,13 @@ def validate(state):
         "binding": (h, 6890, 4, 4),
         "bones": (m, h, 24, 3, 4),
     }
+    if "temporal_rgb" in t:
+        colors = t["temporal_rgb"]
+        if colors.ndim != 3 or not (2 <= len(colors) <= 128):
+            raise ValueError("Invalid temporal appearance knot count")
+        shapes["temporal_rgb"] = (len(colors), offsets[-1], 3)
+    if "appearance_poses" in t:
+        shapes["appearance_poses"] = shapes["poses"]
     types = {"sh_rest": torch.int8, "joints": torch.int32, "valid": torch.bool}
     for key, shape in shapes.items():
         if tuple(t[key].shape) != shape or t[key].dtype != types.get(key, torch.float32):
@@ -166,7 +184,11 @@ class Renderer:
     def __init__(self, path, width=None, offset=0.0, *, evaluate=None):
         from .engine import GaussianParameters, backend, prepare_render_state
 
-        state = torch.load(Path(path), map_location="cpu", weights_only=True)
+        state = (
+            dict(path)
+            if isinstance(path, dict)
+            else torch.load(Path(path), map_location="cpu", weights_only=True)
+        )
         validate(state)
         self.info = state
         cpu = state.pop("tensors")
@@ -232,7 +254,7 @@ class Renderer:
             self.view,
             self.center,
             t["reference"],
-            t["poses"],
+            t.get("appearance_poses", t["poses"]).clone(),
             t["poses"],
             objview,
             t["k"],
@@ -267,8 +289,66 @@ class Renderer:
             integer(24, 2),
             buf(2, n - h * 6890 - cars, 2),
         ]
-        backend.bind_actors([n, m, sky.size(1), cap, 1, 0, 1, pix, *dims], [0.0] * 11, self.buffers)
+        self._poses, self._objview = t["poses"], objview
+        self._sky, self._affine = sky, variables
+        self._objects_only = False
+        tint = t.get("temporal_rgb")
+        self._tint = None if tint is None else torch.nn.functional.pad(tint, (0, 1))
+        if self._tint is not None:
+            self.buffers.append(self._tint)
+        self._drive_dims = [
+            n,
+            m,
+            sky.size(1),
+            cap,
+            1,
+            0,
+            1,
+            pix,
+            *dims,
+            1,
+            0,
+            0 if tint is None else len(tint),
+            1,
+            0,
+            0,
+        ]
+        self._drive_render = [0.0] * 11 + [
+            1.0,
+            state.get("filter_variance", 0.3),
+            state.get("transmittance_stop", 1.0 / 8192),
+            1.0,
+            0.0,
+            0.0,
+        ]
+        backend.bind_actors(self._drive_dims, self._drive_render, self.buffers)
         self.empty = buf(0, dtype=torch.uint8)
+
+    def update_tracks(self, poses, valid, *, objects_only=False):
+        """Interactive preview. Reuse the full cloud and rebind object views in place."""
+        from .engine import GaussianParameters, backend
+
+        if poses.shape != self._poses.shape or valid.shape != poses.shape[:2]:
+            raise ValueError("Mismatched pose or visibility dimensions")
+        self._poses.copy_(poses)
+        self._objview[:, :, 3, 3].copy_(valid.repeat_interleave(5, dim=0))
+        if objects_only != self._objects_only:
+            if objects_only:
+                n = self.info["offsets"][-1]
+                self._saved = (self._sky.clone(), self._affine.clone())
+                self._sky.zero_()
+                self._affine[:, 3:12:4] = 0
+                keys = ("xyz", "opacity", "scaling", "rotation", "dc", "sh_rest")
+                params = GaussianParameters(*(getattr(self.params, k)[:n] for k in keys))
+            else:
+                self._sky.copy_(self._saved[0])
+                self._affine.copy_(self._saved[1])
+                del self._saved
+                params = self.params
+            model = SimpleNamespace(gaussian_parameters=params, active_sh_degree=self.info["sh_degree"])
+            self.render_state.set_gaussians(model)
+            self._objects_only = objects_only
+        backend.bind_actors(self._drive_dims, self._drive_render, self.buffers)
 
     def render(self, frame, camera):
         from .engine import Camera

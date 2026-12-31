@@ -309,7 +309,7 @@ static CudaRasterizer::Rasterizer::ForwardResult forwardImpl(
 	const auto tile_columns = horizontalTiles(int64_t{image.width});
 	const auto tile_rows = verticalTiles(int64_t{image.height});
 	const int64_t tiles_per_camera = tile_columns * tile_rows;
-	constexpr int64_t kTileLimit = int64_t{1} << (kPairKeyDepthBudget - kTieDepthBits);
+	constexpr int64_t kTileLimit = int64_t{1} << (kPairKeyDepthBudget - kMinPairDepthBits);
 	if (tile_columns <= 0 || tile_rows <= 0 || B * tiles_per_camera >= kTileLimit)
 		throw std::runtime_error("image tiles of a draw must be in [1, " + std::to_string(kTileLimit) + "), got "
 			+ std::to_string(B * tiles_per_camera));
@@ -337,7 +337,7 @@ static CudaRasterizer::Rasterizer::ForwardResult forwardImpl(
 	const int packed_begin_bit = getHigherMsb((unsigned int)total_tiles);
 	// The packed key holds the tile ID, quantized depth code and full 32-bit Gaussian ID.
 	const int packed_end_bit = packedKeyEndBit(packed_begin_bit);
-	const int sort_begin_bit = packed_begin_bit + kTieDepthBits;
+	const int sort_begin_bit = packed_begin_bit;
 	const float depth_scale = cams.depth_scale;
 
 	const auto project = [&](uint32_t* counts, uint64_t* keys, unsigned int* counter,
@@ -385,7 +385,7 @@ static CudaRasterizer::Rasterizer::ForwardResult forwardImpl(
 	{
 		at.sort = chain.count;
 		radix_sort::record(chain, scratch, binningState.point_list_keys_ids_unsorted,
-			binningState.point_list_keys_ids, binningState.point_list_keys_ids_unsorted, (unsigned int)sort_capacity,
+			binningState.point_list_keys_ids_unsorted, binningState.point_list_keys_ids, (unsigned int)sort_capacity,
 			sort_count, sort_begin_bit, packed_end_bit);
 		chain.flush();
 		recordTileRanges(chain, binningState, imgState, emit_counter, sort_capacity, total_tiles, packed_begin_bit,
@@ -433,7 +433,8 @@ static CudaRasterizer::Rasterizer::ForwardResult forwardImpl(
 		stream, chain.graph ? &chain : nullptr);
 
 	if constexpr (!RENDER)
-        driveComposite(B,image.width,image.height,cams.viewmatrix,cams.image_indices,imgState.n_contrib,
+		if (!image.direct.pixels)
+			driveComposite(B,image.width,image.height,cams.viewmatrix,cams.image_indices,imgState.n_contrib,
                        out_color,stream,chain.graph ? &chain : nullptr);
     finishForwardChain(chain, at, pending);
 	if (sort_count != nullptr)
@@ -583,7 +584,7 @@ void CudaRasterizer::Rasterizer::backward(const Cameras& cams, const GaussianInp
 		pairTracker(B).markDue(pair_slot);
 	driveGradients(B,scene.P,image.width,image.height,cams.viewmatrix,cams.image_indices,imgState.n_contrib,
         dL_dpixels_px2,imgState.ranges,binningState.point_list,geomState.means2D_conic_opacity,
-        dL_dmean2D_conic_color,dL_dopacity,stream,record);
+        dL_dmean2D_conic_color,dL_dopacity,out_color,image.direct,stream,record);
     if (buckets.cap != 0)
 	{
 		auto& occupancy = bucketOccupancy(device);
@@ -593,7 +594,7 @@ void CudaRasterizer::Rasterizer::backward(const Cameras& cams, const GaussianInp
 		BACKWARD::render(B, imgState.ranges, binningState.point_list,
 			image.width, image.height, buckets, max_shift, B == 1 ? 0 : scene.P, imgState.bucket_offsets,
 			sampleState.bucket_to_tile, sampleState.sampled_T_ar, geomState.means2D_conic_opacity, geomState.rgb_opacity,
-			imgState.n_contrib, imgState.max_contrib, driveRaw(), dL_dpixels_px2,
+			imgState.n_contrib, imgState.max_contrib, image.direct.pixels ? out_color : driveRaw(), dL_dpixels_px2,
 			(Mean2DConicColorGrad*)dL_dmean2D_conic_color, (float2*)dL_dmean2D_abs, dL_dopacity, cov2D_depth,
 			variant, resident, freq_transmittance_gate, stream, record);
 	}
@@ -604,7 +605,8 @@ void CudaRasterizer::Rasterizer::backward(const Cameras& cams, const GaussianInp
 		(const Mean2DConicColorGrad*)dL_dmean2D_conic_color, (const float2*)dL_dmean2D_abs, dL_dopacity,
 		cams.image_indices,
 		sh, step, stream, record);
-    driveUpdate(B,cams.viewmatrix,cams.image_indices,stream,record);
+    driveUpdate(B,cams.viewmatrix,cams.image_indices,scene.P,visibility_filter_bits,geomState.clamped_bits,
+        dL_dmean2D_conic_color,stream,record);
 }
 
 template <FORWARD::Variant VARIANT>

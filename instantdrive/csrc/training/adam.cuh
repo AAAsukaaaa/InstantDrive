@@ -1,6 +1,7 @@
 #pragma once
 
 #include "training/adam.h"
+#include "drive.h"
 #include "common/quantization.cuh"
 
 constexpr uint32_t packMomentStartStep(uint32_t step)
@@ -271,7 +272,7 @@ template<int B>
 __device__ __forceinline__ void shAdamStepGaussian(const ShAdamState& sh, const int idx, const int degree,
 	const vec3 (&direction)[kRegisterViews], const vec3 (&gradient)[kRegisterViews], const unsigned int views,
 	const float* __restrict__ stage,
-	const float step_size, const float inv_bias_correction2_sqrt, const unsigned int step)
+	const float step_size, const float inv_bias_correction2_sqrt, const unsigned int step, const int period)
 {
 	const bool active = views != 0u;
 	if (!__any_sync(kFullMask, active) || degree <= 0)
@@ -287,8 +288,11 @@ __device__ __forceinline__ void shAdamStepGaussian(const ShAdamState& sh, const 
 	unsigned int next_param_exponent_words = param_exponent_words;
 	const ShDirection d[kRegisterViews] = {ShDirection(direction[0]), ShDirection(direction[1])};
 	const float moment2_weight = ADAM::e4m3::meanSquareMomentWeight(sh.beta2);
+	// Each shared exponent belongs to one warp. Stagger the phase across warps,
+	// keeping all 32 lanes on the same coefficient and all SH bands in forward.
+	const int first = period == 1 ? 0 : (int)((step + (unsigned(idx) >> 5)) % unsigned(period));
 	#pragma unroll 1
-	for (int k = 0; k < coefficients; ++k)
+	for (int k = first; k < coefficients; k += period)
 	{
 		const ShCoefficientRecord old = shLoadCoefficient(sh, idx, k);
 		const vec3 g = shRestGradient<B>(k, d, gradient, views, stage);
@@ -366,6 +370,20 @@ __device__ __forceinline__ float adamStepParam(float* __restrict__ param, const 
 	if (opacity_entropy != 0.0f)
 		new_raw = applyPenalty(new_raw, step.opacity_raw_lr, opacity_entropy,
 			inv_denominator, step.penalties.normalized_penalty_limit);
+	// Constrain support in the actor's own metric frame. Otherwise an
+	// unobserved side can grow an ellipsoid a metre wide across the road.
+	if constexpr (SCALE_DAR)
+	{
+		// Avoid vanishing axes after a sequence of near-zero gradients.
+		// exp(-16) is about 0.1 micrometres. Preserve non-finite values
+		// for diagnostics instead of hiding them with fmin/fmax.
+		if (isfinite(new_raw))
+		{
+			if (ds.tintKnots) new_raw = fmaxf(new_raw, -16.f);
+			if (ds.actorLogMax < 0.f && index < 3LL * ds.rigid)
+				new_raw = fminf(new_raw, ds.actorLogMax);
+		}
+	}
 	storeParamIfChanged(param[index], old_raw, new_raw);
 	return new_raw;
 }

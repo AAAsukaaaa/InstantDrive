@@ -36,7 +36,7 @@ __device__ __forceinline__ unsigned char quantizeU8(const __half value)
 }
 
 __device__ vec3 computeColorFromSH(int idx, int deg, const vec3 pos,
-	const vec3* campos, const vec3* dc, const signed char* sh_rest, uint32_t& clamp_bits)
+	const vec3* campos, const vec3* dc, const signed char* sh_rest, const float* view, uint32_t& clamp_bits)
 {
 	vec3 result = SH_C0 * dc[idx];
 
@@ -47,6 +47,15 @@ __device__ vec3 computeColorFromSH(int idx, int deg, const vec3 pos,
 		ShRestReader sh(sh_rest, idx);
 		forEachRestCoefficient(deg, [&](int k) { result = result + shRestBasis(k, d) * sh[k]; });
 	}
+    if (idx < ds.rigid && ds.tintKnots) {
+        float w;
+        int stride;
+        const int j=driveTintIndex(idx,driveTintFrame(int(view[11])/5,w),stride);
+        if(j>=0 && stride>0 && j<ds.tintCount-stride) {
+            const float4 a=ds.tint[j], b=ds.tint[j+stride];
+            result += vec3(a.x + w*(b.x-a.x), a.y + w*(b.y-a.y), a.z + w*(b.z-a.z));
+        }
+    }
 	result += 0.5f;
 
 	clamp_bits = (result.x < 0 || result.x > 1.f ? 1u : 0u) | (result.y < 0 || result.y > 1.f ? 2u : 0u) | (result.z < 0 || result.z > 1.f ? 4u : 0u);
@@ -64,7 +73,7 @@ __device__ float4 computeCov2D(const float3 t, const float inv_tz, const ViewInt
 
 	constexpr float kDeterminantFloor = 1e-6f;
 	const float det_cov = max(kDeterminantFloor, cov.x * cov.z - cov.y * cov.y);
-	return {cov.x + kFilterVariance, cov.y, cov.z + kFilterVariance, det_cov};
+	return {cov.x + ds.filterVariance, cov.y, cov.z + ds.filterVariance, det_cov};
 }
 
 constexpr float kOffGridExtent = 11.1f;
@@ -109,8 +118,8 @@ __device__ __forceinline__ bool offTileGridForAnyRotation(
 	const float jx = intrinsics.focal_x * inv_z;
 	const float jy = intrinsics.focal_y * inv_z;
 	const float smax_sq = smax * smax * kOffGridVarianceMargin;
-	const float bx = jx * jx * (ux0 * ux0 + ux1 * ux1 + ux2 * ux2) * smax_sq + kFilterVariance;
-	const float by = jy * jy * (uy0 * uy0 + uy1 * uy1 + uy2 * uy2) * smax_sq + kFilterVariance;
+	const float bx = jx * jx * (ux0 * ux0 + ux1 * ux1 + ux2 * ux2) * smax_sq + ds.filterVariance;
+	const float by = jy * jy * (uy0 * uy0 + uy1 * uy1 + uy2 * uy2) * smax_sq + ds.filterVariance;
 	if (!(bx <= kOffGridMaxVariance && by <= kOffGridMaxVariance))
 		return false;
 	const float ex = 2.0f * sqrtApprox(bounds.tmax_rotation * bx) + kOffGridSlack;
@@ -182,9 +191,27 @@ struct PreprocessArgs
 	uint4* large_splat_list;
 	unsigned int counted_large_cap;
 	Divisor views;
+	float* clear_single_view;
 };
 
 constexpr int kPreprocessThreads = 64;
+
+// On selected training passes, the interior of a measured, occupied
+// silhouette must be explained by its actor. Never apply at inference.
+__device__ __forceinline__ bool foregroundInterior(int uid,float2 center,float2 p) {
+    const float* k=ds.settings+uid*8;
+    const int W=int(k[4]),H=int(k[5]);
+    const int x=int((p.x+.5f)*W/(2*center.x+1)), y=int((p.y+.5f)*H/(2*center.y+1));
+    if(x<2 || x>=W-2 || y<2 || y>=H-2) return false;
+    auto hit=[&](int pos) {
+        const int start=uid*((ds.maxPixels+63)>>6);
+        const int code=reinterpret_cast<const int*>(ds.bits)[start+(pos>>6)];
+        return code<0 ? (code&8)!=0 : (code<=ds.maskBytes-32 &&
+            (ds.bits[code+((pos&63)>>1)] & (8<<((pos&1)*4)))!=0);
+    };
+    int pos=y*W+x;
+    return hit(pos) && hit(pos+2*W+2) && hit(pos-2*W-2) && hit(pos-2*W+2) && hit(pos+2*W-2);
+}
 
 __device__ __forceinline__ uint2* uncountedLargeList(uint4* large_splat_list, const unsigned int counted_large_cap)
 {
@@ -292,6 +319,11 @@ __device__ __forceinline__ bool preprocessGaussian(const PreprocessArgs& a, cons
 	if (offTileGridForAnyRotation(p_view, inv_z, point_image, scale, view,
 			intrinsics, a.compact_box_mult, a.off_grid, centre_off))
 		return false;
+    if (ds.separateUntil && a.visibility_filter_bits && idx>=ds.rigid && !centre_off) {
+        const int step=ds.counter[1]+1;
+        if(step<=ds.separateUntil && (!ds.mixEvery || step%ds.mixEvery!=0) &&
+           foregroundInterior(int(view[11]),a.image_centre,point_image)) return false;
+    }
 	const float opacity_raw = a.opacities[idx];
 
 	const vec4 rotation = activateRotation(loadRotation(a.rotations, idx));
@@ -332,7 +364,7 @@ __device__ __forceinline__ bool preprocessGaussian(const PreprocessArgs& a, cons
     ds.depthGrad[splat]=0.f;
     const float3 world=driveWorld(p_orig,idx,view);
     const vec3 result = computeColorFromSH(
-		idx, a.D, vec3(world.x, world.y, world.z), campos, a.dc, a.sh_rest, clamp_bits);
+		idx, a.D, vec3(world.x, world.y, world.z), campos, a.dc, a.sh_rest, view, clamp_bits);
 	a.rgb_opacity[splat] = { __floats2half2_rn(result.x, result.y),
 		__halves2half2(__float2half_rn(result.z), opacityExponent(opacity_h)) };
 
@@ -366,6 +398,15 @@ __global__ void __launch_bounds__(kPreprocessThreads) preprocessCUDA(const __gri
 	const bool visible = preprocessGaussian<EMIT, CAMERA_BATCH>(a, (int)cam, idx, clamp_bits, pairs);
 	if (a.visibility_filter_bits != nullptr)
 	{
+		if constexpr (!CAMERA_BATCH)
+		{
+			if (visible && a.clear_single_view != nullptr)
+			{
+				float4* rec = reinterpret_cast<float4*>(a.clear_single_view) + 2 * idx;
+				rec[0] = rec[1] = make_float4(0.f, 0.f, 0.f, 0.f);
+				a.clear_single_view[projected_grads::opacityOffset(1, a.P) + idx] = 0.f;
+			}
+		}
 		const uint32_t camera_words = (uint32_t)visibilityWords(a.P);
 		const uint32_t visible_word = storeVisibilityWord(idx, visible, a.P, a.visibility_filter_bits + cam * camera_words);
 		if (visible_word != 0u)
@@ -558,7 +599,7 @@ void FORWARD::preprocess(
 		out.means2D_conic_opacity, out.rgb_opacity,
 		out.grid, out.tiles_touched, out.cov2D_depth, out.visibility_filter_bits,
 		out.point_list_keys_ids_unsorted, out.emit_counter, out.emit_cap, out.depth_scale, out.packed_begin_bit,
-		out.large_splat_list, out.counted_large_cap, divisor(B)};
+		out.large_splat_list, out.counted_large_cap, divisor(B), image.clear_single_view};
 	for (int v = 0; v < B; ++v)
 		args.intrinsics[v] = viewIntrinsics(W, H, cams.tan_fovx[v], cams.tan_fovy[v]);
 	const PreprocessKernel kernel = batch
@@ -778,7 +819,7 @@ __device__ __forceinline__ Splat2Alpha splat2Alpha(const CollectedSplats collect
 
 __device__ __forceinline__ __half stopThreshold(const float T_start)
 {
-	return __float2half_rn(T_start > 0.0f ? fminf(__fdividef(kStopTransmittance, T_start), kHalfMaxFinite)
+	return __float2half_rn(T_start > 0.0f ? fminf(__fdividef(ds.transmittanceStop * kHalfColorScale, T_start), kHalfMaxFinite)
 		: kHalfMaxFinite);
 }
 

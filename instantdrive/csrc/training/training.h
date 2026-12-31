@@ -51,6 +51,8 @@ struct TrainingCameraBatch {
 
 struct TrainingLossSettings {
   float c1, c2, lambda_l1, lambda_dssim, lambda_l2;
+  int dssim_every, direct_from;
+  float direct_gain, direct_contrast;
 };
 
 struct TrainingInputs {

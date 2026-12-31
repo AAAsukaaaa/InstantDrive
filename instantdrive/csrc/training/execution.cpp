@@ -136,7 +136,7 @@ void logTrainingLoss(Execution& execution, TrainingCall& call, const int loss_re
 	const std::vector<at::Tensor>& targets, const at::Tensor& packed_gradient,
 	const at::Tensor& raster_gradient)
 {
-	call.loss.copyFrom(execution.list.recs[loss_record]);
+	if (loss_record >= 0) call.loss.copyFrom(execution.list.recs[loss_record]);
 	call.loss_targets = targets;
 	call.packed_gradient = packed_gradient;
 	call.raster_gradient = raster_gradient;
@@ -163,7 +163,7 @@ void replayCall(Execution& execution, Optimizer& optimizer, TrainingCall& c)
 	rebaseEmaIfNeeded(execution, optimizer);
 	c.checkpoint = optimizer.bindStep(c.bind);
 	auto forward = trainingForward(execution, c, true);
-	execution.list.append(c.loss);
+	if (!c.direct.pixels) execution.list.append(c.loss);
 	backwardAndApplyAdam(execution, forward.context, forward.projected_grads, c.raster_gradient, optimizer);
 	if (c.stats_records > 0)
 	{

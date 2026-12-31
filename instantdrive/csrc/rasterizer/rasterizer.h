@@ -127,6 +127,8 @@ namespace CudaRasterizer
 		{
 			int width, height;
 			const float* background;
+			float* clear_single_view = nullptr;
+			PhotometricTarget direct{};
 		};
 
 		template <typename Buffer>

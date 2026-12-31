@@ -5,7 +5,10 @@
 // v contains uid in a bottom-row slot not used by transformPoint4x3.
 __device__ __forceinline__ float3 driveWorld(float3 p, int idx, const float* v) {
     if(idx>=ds.rigid) return p;
-    const float* m=ds.object+16*((int(v[11])/5)*ds.actors+ds.owner[idx]);
+    // After an edit the new projection may expose directions the model never
+    // saw. Keep the trained SH viewing direction for the same frame. Training
+    // still differentiates the live pose, and unedited inference is unchanged.
+    const float* m=(ds.steps ? ds.object : ds.refObject)+16*((int(v[11])/5)*ds.actors+ds.owner[idx]);
     return {m[0]*p.x+m[1]*p.y+m[2]*p.z+m[3],
             m[4]*p.x+m[5]*p.y+m[6]*p.z+m[7],
             m[8]*p.x+m[9]*p.y+m[10]*p.z+m[11]};

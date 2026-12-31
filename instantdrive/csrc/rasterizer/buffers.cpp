@@ -93,7 +93,8 @@ CudaRasterizer::BinningState CudaRasterizer::BinningState::fromChunk(std::uintpt
 	obtain(cursor, binning.emit_counter, FORWARD::kEmitCounterWords, kChunkAlign);
 	obtain(cursor, binning.point_list_keys_ids_unsorted, P, kChunkAlign);
 	obtain(cursor, binning.point_list_keys_ids, P, kChunkAlign);
-	binning.point_list = reinterpret_cast<uint32_t*>(binning.point_list_keys_ids_unsorted);
+	// Four passes return the sorted keys to the input. Reuse the other buffer for the IDs.
+	binning.point_list = reinterpret_cast<uint32_t*>(binning.point_list_keys_ids);
 	const size_t sorting_size = radix_sort::tempBytes((unsigned int)P, kPairSortPasses);
 	obtain(cursor, binning.list_sorting_space, sorting_size, kChunkAlign);
 	obtain(cursor, binning.large_splat_list, FORWARD::largeSplatListItems((unsigned int)P, splats), kChunkAlign);

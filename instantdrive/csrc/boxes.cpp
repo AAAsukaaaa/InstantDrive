@@ -73,6 +73,79 @@ void bindBoxes(py::module_& m) {
     using Array = py::array_t<float, py::array::c_style | py::array::forcecast>;
     using Bytes = py::array_t<uint8_t, py::array::c_style>;
     using Mask = py::array_t<bool, py::array::c_style>;
+    // Gather the three XYZ fields of each Waymo return and apply the same
+    // longitudinal window as the NumPy path, in a single sequential pass.
+    m.def("crop_lidar", [](Array records) {
+        if (records.ndim()!=2 || records.shape(1)!=14)
+            throw py::value_error("Expected Waymo LiDAR records of shape [N,14]");
+        const auto n=records.shape(0);
+        py::array_t<float> xyz({n, py::ssize_t(3)});
+        const auto* src=records.data();
+        auto* dst=xyz.mutable_data();
+        py::ssize_t keep=0;
+        {
+            py::gil_scoped_release release;
+            for (py::ssize_t i=0; i<n; ++i,src+=14) {
+                if (!(src[3]>-2.f && src[3]<80.f)) continue;
+                std::memcpy(dst+3*keep,src+3,3*sizeof(float));
+                ++keep;
+            }
+        }
+        return py::make_tuple(xyz,keep);
+    }, py::arg("records").noconvert());
+
+    // Project already assigned, camera-visible LiDAR returns a second time
+    // after 3D ownership is known. This catches cars waiting at a light even
+    // when the supplied per-frame movement mask is empty.
+    m.def("track_support", [](Array uvz, Array depth, Bytes labels, int radius) {
+        if (uvz.ndim()!=2 || uvz.shape(1)!=3 || depth.ndim()!=2 || labels.ndim()!=2 ||
+            depth.shape(0)!=labels.shape(0) || depth.shape(1)!=labels.shape(1) ||
+            !labels.writeable() || depth.size()>INT32_MAX || radius<0 || radius>16)
+            throw py::value_error("Bad support projection");
+        const int width=int(depth.shape(1)), height=int(depth.shape(0));
+        const float* zbuf=depth.data();
+        auto* dst=labels.mutable_data();
+        const float* p=uvz.data();
+        const auto n=uvz.shape(0);
+        py::gil_scoped_release release;
+        for (py::ssize_t i=0; i<n; ++i) {
+            const float u=p[3*i], v=p[3*i+1], d=p[3*i+2];
+            if (!(d>.2f && u>=0 && u<width*d && v>=0 && v<height*d)) continue;
+            const int x=std::min(int(u/d),width-1), y=std::min(int(v/d),height-1);
+            if (std::abs(zbuf[y*width+x]-d)>.15f) continue;
+            const int r=std::min(radius, std::max(1,int(50.f/d)));
+            for (int yy=std::max(0,y-r); yy<=std::min(height-1,y+r); ++yy) {
+                for (int xx=std::max(0,x-r); xx<=std::min(width-1,x+r); ++xx) {
+                    const int j=yy*width+xx;
+                    if ((dst[j]&1)==0 && (zbuf[j]==0.f || zbuf[j]>=d-.15f)) dst[j]|=8;
+                }
+            }
+        }
+    },py::arg("uvz"),py::arg("depth").noconvert(),py::arg("labels").noconvert(),py::arg("radius"));
+
+    // Return the ordered nearest-depth pixel indices and whether a matte
+    // exists in one scan. Sampling still uses the scene's seeded NumPy RNG.
+    m.def("ray_indices", [](Array depth, Bytes labels) {
+        if (depth.ndim()!=2 || labels.ndim()!=2 || depth.shape(0)!=labels.shape(0) ||
+            depth.shape(1)!=labels.shape(1) || depth.size()>INT32_MAX)
+            throw py::value_error("Mismatched depth and image labels");
+        const int n=int(depth.size());
+        std::vector<int32_t> ids;
+        ids.reserve(n/8);
+        const auto* p=depth.data();
+        const auto* l=labels.data();
+        unsigned flags=0;
+        {
+            py::gil_scoped_release release;
+            for (int i=0; i<n; ++i) {
+                flags|=l[i];
+                if (p[i]>.01f && p[i]<80.f) ids.push_back(i);
+            }
+        }
+        py::array_t<int32_t> pixels(ids.size());
+        if (!ids.empty()) std::memcpy(pixels.mutable_data(),ids.data(),ids.size()*sizeof(int32_t));
+        return py::make_tuple(pixels, (flags&10)!=0);
+    },py::arg("depth").noconvert(),py::arg("labels").noconvert());
     // One code for a homogeneous run of 64 labels, 32 extra bytes for a mixed block.
     // Byte offsets are absolute and aligned with each view's own raster, so side
     // cameras do not need pixel padding to the height of the front cameras.
@@ -95,7 +168,7 @@ void bindBoxes(py::module_& m) {
         const int64_t entries = int64_t(blocks) * 5 * frames;
         if (entries > INT32_MAX / 36)
             throw py::value_error("Label table exceeds device indexing range");
-        std::vector<int32_t> index(entries,-8);
+        std::vector<int32_t> index(entries,-16);
         std::vector<uint8_t> mixed;
         const int base = int(entries)*4;
         {
@@ -110,8 +183,8 @@ void bindBoxes(py::module_& m) {
                         const int n=std::min(64,pixels-start);
                         const auto* x=src+start;
                         if (std::memcmp(x,x+1,n-1)==0) {
-                            if (x[0]>7) throw std::invalid_argument("Unexpected mask flags");
-                            row[start/64]=int(x[0])-8;
+                            if (x[0]>15) throw std::invalid_argument("Unexpected mask flags");
+                            row[start/64]=int(x[0])-16;
                             continue;
                         }
                         row[start/64]=base+int(mixed.size());
@@ -119,7 +192,7 @@ void bindBoxes(py::module_& m) {
                         mixed.resize(off+32);
                         for (int k=0;k<n;k+=2) {
                             const uint8_t a=x[k], b=k+1<n ? x[k+1] : 0;
-                            if ((a|b)>7) throw std::invalid_argument("Unexpected mask flags");
+                            if ((a|b)>15) throw std::invalid_argument("Unexpected mask flags");
                             mixed[off+k/2]=a | (b<<4);
                         }
                     }

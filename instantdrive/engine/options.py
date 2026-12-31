@@ -40,6 +40,10 @@ def add_training_arguments(parser):
     group.add_argument("--ema_decay", type=float, default=0.98)
 
     # Loss
+    group.add_argument("--dssim_every", type=int, default=1)
+    group.add_argument("--direct_from", type=int, default=0)
+    group.add_argument("--direct_gain", type=float, default=1.0)
+    group.add_argument("--direct_contrast", type=float, default=0.0)
     group.add_argument("--lambda_dssim", type=float, default=0.2)
     group.add_argument("--lambda_l2", type=float, default=6.0)
     group.add_argument("--lambda_opacity_entropy", type=float, default=0.03)

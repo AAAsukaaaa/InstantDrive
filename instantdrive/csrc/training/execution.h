@@ -62,6 +62,7 @@ struct ForwardContext
 	int bucket_word = 0;
 	int pair_slot = -1;  // Pair readback sequence; -1 means no readback.
 	int render_record = 0;
+	PhotometricTarget direct;
 };
 
 struct TrainingForwardStatistics
@@ -85,6 +86,7 @@ struct TrainingCall
 	const TrainingDrawArgs* draw = nullptr;
 	TileCacheStates tile_cache_states;
 	launch_graph::Record loss;
+	PhotometricTarget direct;
 	std::vector<at::Tensor> loss_targets;
 	at::Tensor packed_gradient, raster_gradient;
 	int stats_records = 0;

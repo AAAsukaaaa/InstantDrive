@@ -40,31 +40,6 @@ __device__ __forceinline__ vec3 colorGradient(
 	return dL_dRGB;
 }
 
-__device__ void computeColorFromSHPositionGradient(int idx, int deg, const vec3 pos,
-	vec3 campos, const signed char* sh_rest, const vec3 dL_dRGB, vec3& direction_out,
-	vec3& dL_dmean_accum)
-{
-	float inv_dir_len;
-	const vec3 dir = viewDirection(pos - campos, inv_dir_len);
-
-	ShRestReader sh(sh_rest, idx);
-
-	direction_out = dir;
-
-	vec3 dL_ddir(0.0f);
-	const ShDirection d(dir);
-
-	const auto add = [&](int k)
-	{
-		const vec3 derivative = shRestBasis<true>(k, d);
-		const vec3 coefficient = sh[k];
-		dL_ddir += derivative * dot(coefficient, dL_dRGB);
-	};
-	forEachRestCoefficient(deg, add);
-
-	dL_dmean_accum += dnormvdv(dir, dL_ddir, inv_dir_len);
-}
-
 __device__ __forceinline__ float inverseDiagonalNumerator(const float opposite_diag, const float mixed,
 	const float determinant_residual, const float direct_grad, const float off_diag_grad,
 	const float opposite_grad)
@@ -96,9 +71,9 @@ __device__ __forceinline__ float3 computeCov2DBackward(const int idx, const floa
 	const vec3 T0 = pc.T0, T1 = pc.T1;
 
 	const float3 cov = pc.entries();
-	const float a = cov.x + kFilterVariance;
+	const float a = cov.x + ds.filterVariance;
 	const float b = cov.y;
-	const float c = cov.z + kFilterVariance;
+	const float c = cov.z + ds.filterVariance;
 	const float denom = a * c - b * b;
 	constexpr float kInverseRegularizer = 0.0000001f;
 	const float denom2inv = rcpApprox((denom * denom) + kInverseRegularizer);
@@ -366,7 +341,12 @@ __device__ __forceinline__ void computeColorFromSHAndStep(const int idx, const i
 			color_gradient[v] = colorGradient(dL_dmean2D_conic_color + (size_t)P * (size_t)v,
 				clamped_bits + v * visibilityWords(P), B * visibilityWords(P), idx);
 	const bool warp_visible = __any_sync(kFullMask, color_views != 0u);
-	if (degree > 0 && warp_visible)
+	// A shared exponent covers a complete warp. The boundary warp uses the
+	// foreground rate. Never decimate the short low-degree initialization.
+	const bool actor = (idx & ~31) < ds.rigid;
+	const int period = degree == 3 && step.adam_step >= unsigned(ds.shCycleStart)
+		? (actor ? ds.actorPeriod : ds.shPeriod) : 1;
+	if (degree > 0 && warp_visible && period == 1)
 		shAdamPrefetchWarpGaussians(sh_adam, idx - (int)(threadIdx.x & 31), degree);
 	if (warp_update_color)
 	{
@@ -378,7 +358,7 @@ __device__ __forceinline__ void computeColorFromSHAndStep(const int idx, const i
 		if (line != nullptr)
 			prefetchL2(line);
 	}
-	if (degree > 0 && warp_visible)
+	if (degree > 0 && warp_visible && period == 1)
 		shAdamPrefetchWarpValues(sh_adam, idx - (int)(threadIdx.x & 31), degree);
 	if (warp_update_color)
 		mainAdamPrefetchWarpGaussians(step, idx - (int)(threadIdx.x & 31));
@@ -397,10 +377,9 @@ __device__ __forceinline__ void computeColorFromSHAndStep(const int idx, const i
 		if (degree > 0)
 			{
                 float3 wp=driveWorld(deformPoint(mean,idx,v),idx,viewmatrix+16*image_indices.index[v]);
-                vec3 ignored(0.f);
-                // DriveStudio detaches view directions in the appearance model.
-                computeColorFromSHPositionGradient(idx,degree,vec3(wp.x,wp.y,wp.z),campos[image_indices.index[v]],
-                    sh_rest,gradient_v,direction_v,ignored);
+                // View direction is detached. Its derivative never reaches the position update.
+                float inv_dir_len;
+                direction_v = viewDirection(vec3(wp.x,wp.y,wp.z) - campos[image_indices.index[v]], inv_dir_len);
             }
 		if (v < kRegisterViews)
 		{
@@ -456,7 +435,7 @@ __device__ __forceinline__ void computeColorFromSHAndStep(const int idx, const i
 		kAdamStreamOpacity, opacity_entropy, step.ema_opacity);
 
 	shAdamStepGaussian<B>(sh_adam, idx, degree, direction, gradient, color_views, sh_batch_view_stage,
-		step.sh_step, step.inv_bias_correction2_sqrt, step.adam_step);
+		step.sh_step * (period == 1 ? 1.f : ds.shGain), step.inv_bias_correction2_sqrt, step.adam_step, period);
 }
 
 template<int B>

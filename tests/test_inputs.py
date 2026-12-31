@@ -11,7 +11,7 @@ import numpy as np
 from PIL import Image
 
 from instantdrive.checkpoint import output_shapes
-from instantdrive.profiles import PROFILES, choose_profile, scene_budget
+from instantdrive.profiles import COMMON, PROFILES, choose_profile, optimizer, scene_budget
 from instantdrive.waymo import (
     actors,
     allocate_vehicle_points,
@@ -166,7 +166,7 @@ class Inputs(unittest.TestCase):
 
 class Resources(unittest.TestCase):
     def test_native_profiles(self):
-        for name in ("quality8", "fast960"):
+        for name in ("quality8", "fast960", "turbo960"):
             self.assertEqual(PROFILES[name]["steps"], 41400)
             self.assertEqual(PROFILES[name]["width"], 960)
         self.assertEqual(PROFILES["quality8"]["cutover"], PROFILES["quality"]["cutover"])
@@ -212,6 +212,39 @@ class Resources(unittest.TestCase):
             self.assertEqual(args.warmup, 0)
             self.assertLessEqual(meta["seed_points"] + 1500 * n, args.capacity // 2)
             self.assertLessEqual(args.initial_capacity, args.capacity // 2)
+
+    def test_turbo_budget_and_coverage(self):
+        for n, size, free, mode in [
+            (1, 1500, 6000, "open"),
+            (60, 2300, 6200, "busy"),
+            (1, 1500, 5350, "busy"),
+            (101, 3000, 6700, "busy"),
+        ]:
+            args = SimpleNamespace(
+                **dict(COMMON, **PROFILES["turbo960"]), profile="turbo960", free_mib=free
+            )
+            meta = {"tracks": [{"points": size} for _ in range(n)]}
+            scene_budget(args, meta)
+            opt = optimizer(args)
+            self.assertEqual(args.budget_mode, mode)
+            self.assertEqual((args.width, args.steps, args.warmup), (960, 41400, 0))
+            self.assertGreaterEqual(args.tint_knots, 2)
+            self.assertLessEqual(args.tint_knots * n * size, 18_000_000)
+            self.assertLessEqual(args.initial_capacity, args.capacity // 2)
+            self.assertLessEqual(meta["seed_points"] + n * size, args.capacity // 2)
+            self.assertEqual(opt.iterations, 41401)
+            self.assertEqual(opt.res_downscales, [])
+            self.assertGreater(opt.dssim_every, 1)
+            self.assertGreaterEqual(opt.direct_from, args.cutover)
+            self.assertLess(opt.direct_from, 41400)
+            self.assertGreater(opt.direct_gain, 0)
+            self.assertEqual(len(opt.sh_degree_iterations), 3)
+            if n == 1 and mode == "open":
+                self.assertGreater(opt.direct_contrast, 0)
+            if n == 60:
+                self.assertGreaterEqual(opt.sh_degree_iterations[-1], 600)
+                self.assertGreater(args.separate_until, 0)
+                self.assertGreater(args.mix_every, 0)
 
     def test_memory_tiers(self):
         self.assertEqual(choose_profile(20000), "quality")

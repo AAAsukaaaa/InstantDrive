@@ -93,12 +93,24 @@ __device__ __forceinline__ Cube lookup(int uid,float px,float py) {
     return {face,u*scale+.5f*ds.skySize-.5f,v*scale+.5f*ds.skySize-.5f};
 }
 
-__device__ __forceinline__ void sumWarp(float* p,float x) {
-    int slot=(blockIdx.x*37+(threadIdx.x>>5))&(kDriveShards-1);
-    p=ds.gradient+(p-ds.gradient)*kDriveShards+slot;
+// Reduce the 3x4 photometric outer product in FP32. Each group of
+// four lanes splits the columns, then eight groups reduce in parallel.
+__device__ __forceinline__ void affineGrad(int uid, float3 rgb, float3 grad, float scale) {
+    const unsigned all=0xffffffffu;
+    const int lane=threadIdx.x&31;
+    const int slot=(blockIdx.x*37+(threadIdx.x>>5))&(kDriveShards-1);
+    const float lo=(lane&1)?rgb.y:rgb.x, loPeer=(lane&1)?rgb.x:rgb.y;
+    const float hi=(lane&1)?1.f:rgb.z, hiPeer=(lane&1)?rgb.z:1.f;
     #pragma unroll
-    for(int i=16;i;i>>=1) x+=__shfl_down_sync(0xffffffffu,x,i);
-    if((threadIdx.x&31)==0 && x!=0.f) atomicAdd(p,x);
+    for(int j=0;j<3;++j) {
+        const float g=(j==0?grad.x:j==1?grad.y:grad.z)/scale;
+        const float ab=g*lo+__shfl_xor_sync(all,g*loPeer,1);
+        const float cd=g*hi+__shfl_xor_sync(all,g*hiPeer,1);
+        float v=((lane&2)?cd:ab)+__shfl_xor_sync(all,(lane&2)?ab:cd,2);
+        #pragma unroll
+        for(int d=16;d>=4;d>>=1) v+=__shfl_down_sync(all,v,d);
+        if(lane<4 && v!=0.f) atomicAdd(ds.gradient+(24*uid+4*j+lane)*kDriveShards+slot,v);
+    }
 }
 __device__ __forceinline__ void badGradient() {
     atomicExch(ds.counter+2,1);
@@ -114,7 +126,7 @@ __global__ void finishImage(int W, int H, const float* view, __half* image) {
     const float* a = ds.variables + uid * 24;
     const float T = fminf(1.f, __uint_as_float(ds.raw[i]));
     float3 sky = {0.f, 0.f, 0.f};
-    if (T > 0.00008f)
+    if(T>(ds.transmittanceStop>1.f/8192 ? ds.transmittanceStop : .00008f))
         sky = lookup(uid, (i % W + .5f) * k[4] / W, (i / W + .5f) * k[5] / H).color();
     const float x = __half2float(image[i]) + T * sky.x;
     const float y = __half2float(image[plane+i]) + T * sky.y;
@@ -124,19 +136,47 @@ __global__ void finishImage(int W, int H, const float* view, __half* image) {
     image[plane*2+i] = __float2half_rn(z + a[8]*x + a[9]*y + a[10]*z + a[11]);
 }
 
+// For adjacent 4x2 luminance windows, differentiate 1 - (2 cov + c)/(vx + vy + c).
+// Each lane loads just its own target and predicted RGB. The paired vertical
+// layout makes all eight samples contiguous. No image-sized intermediates.
+__device__ __forceinline__ float localContrast(float x,float y,unsigned mask) {
+    auto avg=[&](float v) {
+        #pragma unroll
+        for(int d=1;d<8;d*=2) v+=__shfl_xor_sync(mask,v,d,8);
+        return v*.125f;
+    };
+    float u=x-avg(x),v=y-avg(y);
+    const float denom=avg(u*u+v*v)+.0009f;
+    const float inv=__frcp_rn(denom);
+    const float score=(2.f*avg(u*v)+.0009f)*inv;
+    return 2.f*inv*(score*u-v);
+}
+
 // The rasterizer already accumulated foreground and exit transmittance.
 // Light/affine composition precedes the fused L1, L2 and DSSIM kernel.
 // Reverse mode transforms the pixel adjoint in place for the tensor-core
 // bucket recurrence. Pixels on the last odd row use a padded zero partner.
-template<bool REVERSE>
-__global__ void shade(int W,int H,Cameras cameras,const unsigned* states,
-                      __half* image,float gradientScale) {
+// Direct B=1 is the dominant path on a five-view scene. Specialize both
+// camera grids to fold paired row division and pixel normalization into
+// constants. Keep the generic path for user-supplied image sizes.
+template<bool REVERSE,bool DIRECT=false,int NATIVE_HEIGHT=0>
+__global__ void shade(int width,int height,Cameras cameras,const unsigned* __restrict__ states,
+                      __half* image,float gradientScale,const __half* foreground,PhotometricTarget loss) {
+    const int W=NATIVE_HEIGHT ? 960 : width;
+    const int H=NATIVE_HEIGHT ? NATIVE_HEIGHT : height;
     if(pair_overflow::overflowed()) return;
-    int b=blockIdx.y,uid=cameras.uid(b);
+    int b=DIRECT ? 0 : int(blockIdx.y),uid=DIRECT ? int(cameras.views[11]) : cameras.uid(b);
     int i=blockIdx.x*blockDim.x+threadIdx.x;
+    if constexpr(DIRECT) if(i==0 && b==0) ds.counter[3]++;
     int plane=W*((H+1)&~1), pair=i>>1;
-    int x=pair%W,y=2*(pair/W)+(i&1);
+    const unsigned row=unsigned(pair)/unsigned(W);
+    const int x=pair-int(row)*W,y=int(row)*2+(i&1);
     bool valid=i<plane && y<H;
+    unsigned group=0;
+    if constexpr(DIRECT) {
+        if constexpr (NATIVE_HEIGHT && !(NATIVE_HEIGHT & 1)) group=0xffffffffu;
+        else group=__ballot_sync(0xffffffffu,valid);
+    }
     int state=b*plane+i, pix=3*b*plane+i;
     const float* a=ds.variables+uid*24;
     const float* k=ds.settings+uid*8;
@@ -146,35 +186,62 @@ __global__ void shade(int W,int H,Cameras cameras,const unsigned* states,
     if(valid) {
         float T=__half2float(__ushort_as_half((unsigned short)(states[state]>>kContributorBits)))*kHalfColorInvScale;
         T=fminf(T,1.f);
-        float px=(x+.5f)*k[4]/W,py=(y+.5f)*k[5]/H;
+        const bool native=NATIVE_HEIGHT && k[4]==float(W) && k[5]==float(H);
+        float px=native ? x+.5f : (x+.5f)*k[4]/W;
+        float py=native ? y+.5f : (y+.5f)*k[5]/H;
         Cube loc;
-        if(T>0.00008f) {
+        if(T>(ds.transmittanceStop>1.f/8192 ? ds.transmittanceStop : .00008f)) {
             loc=lookup(uid,px,py);
             sky=loc.color();
         }
+        const __half* in=DIRECT ? foreground : (REVERSE ? raw : image);
+        const __half r=in[pix], g0=in[pix+plane], b0=in[pix+2*plane];
         if constexpr(!REVERSE) {
-            #pragma unroll
-            for(int j=0;j<3;++j) raw[pix+j*plane]=image[pix+j*plane];
+            raw[pix]=r; raw[pix+plane]=g0; raw[pix+2*plane]=b0;
         }
-        color={__half2float(raw[pix])+T*sky.x,__half2float(raw[pix+plane])+T*sky.y,
-               __half2float(raw[pix+2*plane])+T*sky.z};
+        color={__half2float(r)+T*sky.x,__half2float(g0)+T*sky.y,__half2float(b0)+T*sky.z};
         if constexpr(!REVERSE) {
             image[pix]=__float2half_rn(color.x+a[0]*color.x+a[1]*color.y+a[2]*color.z+a[3]);
             image[pix+plane]=__float2half_rn(color.y+a[4]*color.x+a[5]*color.y+a[6]*color.z+a[7]);
             image[pix+2*plane]=__float2half_rn(color.z+a[8]*color.x+a[9]*color.y+a[10]*color.z+a[11]);
         } else {
-            const int pos=int(py)*int(k[4])+int(px);
+            const int pos=native ? y*W+x : int(py)*int(k[4])+int(px);
             const int header=uid*((ds.maxPixels+63)>>6)+(pos>>6);
             const int code=reinterpret_cast<const int*>(ds.bits)[header];
-            int bits=code&7;
+            int bits=code&15;
             if(code>=0) {
                 if(code<=ds.maskBytes-32)
-                    bits=(ds.bits[code+((pos&63)>>1)] >> ((pos&1)*4)) & 7;
+                    bits=(ds.bits[code+((pos&63)>>1)] >> ((pos&1)*4)) & 15;
                 else badGradient();
             }
-            float weight=(bits&4) ? ds.humanWeight : (bits&2) ? ds.dynamic : 1.f;
-            grad={weight*__half2float(image[pix]),weight*__half2float(image[pix+plane]),
-                  weight*__half2float(image[pix+2*plane])};
+            float weight=(bits&4) ? ds.humanWeight : (bits&2) ? ds.dynamic :
+                         (bits&8) ? ds.supportWeight : 1.f;
+            if constexpr(DIRECT) {
+                // Keep the same FP16 exposure rounding as the spatial loss.
+                // Targets use CHW layout, with no padding on odd-height views.
+                float Y=0.f, truth=0.f;
+                auto residual=[&](int j,float pred,float luma) {
+                    const float p=__half2float(__float2half_rn(pred));
+                    const float target=byteToNormalized(loss.pixels[j*W*H+y*W+x]);
+                    Y+=p*luma; truth+=target*luma;
+                    const float d=p-target;
+                    return weight*(gradientScale/(3.f*W*H))*
+                           (loss.l1*float((d>0.f)-(d<0.f))+2.f*loss.l2*d);
+                };
+                grad.x=residual(0,color.x+a[0]*color.x+a[1]*color.y+a[2]*color.z+a[3],.299f);
+                grad.y=residual(1,color.y+a[4]*color.x+a[5]*color.y+a[6]*color.z+a[7],.587f);
+                grad.z=residual(2,color.z+a[8]*color.x+a[9]*color.y+a[10]*color.z+a[11],.114f);
+                // Padded rows and arbitrary widths keep the full photometric
+                // gradient without reading invalid partners.
+                const unsigned window=0xffu << (threadIdx.x&24);
+                if(loss.contrast>0.f && !(W&3) && (group&window)==window) {
+                    const float s=localContrast(Y,truth,window)*loss.contrast*weight*gradientScale/(W*H);
+                    grad.x+=.299f*s; grad.y+=.587f*s; grad.z+=.114f*s;
+                }
+            } else {
+                grad={weight*__half2float(image[pix]),weight*__half2float(image[pix+plane]),
+                      weight*__half2float(image[pix+2*plane])};
+            }
             float3 g={grad.x+a[0]*grad.x+a[4]*grad.y+a[8]*grad.z,
                       grad.y+a[1]*grad.x+a[5]*grad.y+a[9]*grad.z,
                       grad.z+a[2]*grad.x+a[6]*grad.y+a[10]*grad.z};
@@ -183,20 +250,17 @@ __global__ void shade(int W,int H,Cameras cameras,const unsigned* states,
             image[pix+2*plane]=__float2half_rn(g.z);
             float maskGrad=ds.maskWeight*gradientScale/(W*H)*((bits&1) ? -1.f : 1.f);
             bg[state]=__float2half_rn(g.x*sky.x+g.y*sky.y+g.z*sky.z+maskGrad);
-            if(T>0.001f && (bits&1)) {
+            if(T>fmaxf(.001f,ds.transmittanceStop) && (bits&1)) {
                 float s=T/gradientScale;
                 loc.accumulate({s*g.x,s*g.y,s*g.z});
             }
         }
-    } else if(i<plane && REVERSE) bg[state]=__float2half_rn(0.f);
+    } else if(i<plane && REVERSE) {
+        bg[state]=__float2half_rn(0.f);
+        if constexpr(DIRECT) image[pix]=image[pix+plane]=image[pix+2*plane]=__float2half_rn(0.f);
+    }
     if constexpr(REVERSE) {
-        float* out=ds.gradient+24*uid;
-        #pragma unroll
-        for(int j=0;j<3;++j) {
-            float g=(j==0?grad.x:j==1?grad.y:grad.z)/gradientScale;
-            sumWarp(out+j*4,g*color.x); sumWarp(out+j*4+1,g*color.y);
-            sumWarp(out+j*4+2,g*color.z); sumWarp(out+j*4+3,g);
-        }
+        affineGrad(uid,color,grad,gradientScale);
     }
 }
 
@@ -307,6 +371,64 @@ __device__ __forceinline__ float adam(float g,float& m,float& v,float lr,float c
 }
 __device__ __forceinline__ float correction(float t) {
     return sqrtf(1.f-__powf(.99f,t))/(1.f-__powf(.9f,t));
+}
+// Each thread owns an actor Gaussian, including both samples of a stereo
+// update. Merge overlapping temporal basis functions before stepping Adam.
+__device__ __forceinline__ void tintAdam(int loc,float3 g) {
+    if(g.x==0.f && g.y==0.f && g.z==0.f) return;
+    float4 a=ds.tint[loc],m=ds.tintMean[loc],v=ds.tintVariance[loc];
+    const float lr=ds.tintLR*decay(), corr=correction(++a.w);
+    auto next=[&](float x,float grad,float& mean,float& variance) {
+        float y=x*(1.f-.05f*lr)-adam(grad,mean,variance,lr,corr,2e-10f);
+        return fminf(.65f,fmaxf(-.65f,y));
+    };
+    a.x=next(a.x,g.x,m.x,v.x);
+    a.y=next(a.y,g.y,m.y,v.y);
+    a.z=next(a.z,g.z,m.z,v.z);
+    ds.tint[loc]=a; ds.tintMean[loc]=m; ds.tintVariance[loc]=v;
+}
+__global__ void tintStep(Cameras cams,int P,const unsigned* visible,const unsigned* clamped,
+                         const float* gradients) {
+    const int i=blockIdx.x*blockDim.x+threadIdx.x;
+    if(i>=ds.rigid || pair_overflow::overflowed()) return;
+    const int words=(P+31)/32;
+    const unsigned bit=1u<<(i&31);
+    int slot[2]={-1,-1};
+    float weight[2]={};
+    float3 g[2]={};
+    #pragma unroll
+    for(int b=0;b<2;b++) {
+        int index=b*words+(i>>5);
+        if(b>=cams.count || !(visible[index]&bit)) continue;
+        const auto v=reinterpret_cast<const float4*>(gradients)[2*(b*P+i)+1];
+        const int stride=cams.count*words;
+        g[b]={(clamped[index]&bit)?0.f:v.y,(clamped[index+stride]&bit)?0.f:v.z,
+              (clamped[index+2*stride]&bit)?0.f:v.w};
+        if(g[b].x!=0.f || g[b].y!=0.f || g[b].z!=0.f)
+            slot[b]=driveTintFrame(cams.uid(b)/5,weight[b]);
+    }
+    if(slot[0]<0 && slot[1]<0) return;
+    #pragma unroll
+    for(int b=0;b<2;b++) {
+        if(slot[b]<0) continue;
+        #pragma unroll
+        for(int k=0;k<2;k++) {
+            int t=slot[b]+k;
+            if(b && slot[0]>=0 && (t==slot[0] || t==slot[0]+1)) continue;
+            float3 sum={};
+            #pragma unroll
+            for(int j=0;j<2;j++) {
+                const int x=t-slot[j];
+                if(slot[j]>=0 && unsigned(x)<2u) {
+                    const float w=x ? weight[j] : 1.f-weight[j];
+                    sum.x+=w*g[j].x; sum.y+=w*g[j].y; sum.z+=w*g[j].z;
+                }
+            }
+            int stride;
+            const int pos=driveTintIndex(i,t,stride);
+            if(pos>=0) tintAdam(pos,sum);
+        }
+    }
 }
 __global__ void skyStep() {
     if(pair_overflow::overflowed()) return;
@@ -458,6 +580,7 @@ void driveProbe(int frame,const float* xyz,int n,cudaStream_t stream) {
 void driveMotion(int B,const float* xyz,const float* views,CameraImageIndices ids,cudaStream_t stream,
                  launch_graph::List* record) {
     if(B>2 || B<1) throw std::runtime_error("Invalid driving batch");
+    if(!host.fields && !host.bodies) return;
     launch_graph::launchOrRecord(stream,record,prepareMotion,dim3(host.chunks,B),dim3(128),0u,
         Cameras{views,ids,B},reinterpret_cast<const float3*>(xyz));
 }
@@ -466,25 +589,39 @@ void driveComposite(int B,int W,int H,const float* views,CameraImageIndices ids,
     int padded=W*((H+1)&~1);
     if(padded>host.maxPixels || B>2 || B<1) throw std::runtime_error("Drive image scratch too small");
     launch_graph::launchOrRecord(stream,record,shade<false>,dim3((padded+255)/256,B),dim3(256),0u,
-        W,H,Cameras{views,ids,B},states,reinterpret_cast<__half*>(color),1.f);
+        W,H,Cameras{views,ids,B},states,reinterpret_cast<__half*>(color),1.f,
+        static_cast<const __half*>(nullptr),PhotometricTarget{});
 }
 void driveGradients(int B,int P,int W,int H,const float* views,CameraImageIndices ids,const uint32_t* states,
         const uint32_t* pixelGrad,const uint2* ranges,const uint32_t* pointList,const Mean2DConicOpacity* splats,
-        float* grads,float* opacityGrad,cudaStream_t stream,launch_graph::List* record) {
+        float* grads,float* opacityGrad,const __half2* raw,PhotometricTarget direct,
+        cudaStream_t stream,launch_graph::List* record) {
     int padded=W*((H+1)&~1);
-    launch_graph::launchOrRecord(stream,record,shade<true>,dim3((padded+255)/256,B),dim3(256),0u,
-        W,H,Cameras{views,ids,B},states,(__half*)pixelGrad,pixelGradientScale(W*H));
+    if(padded>host.maxPixels || B>2 || B<1 || (direct.pixels && B!=1))
+        throw std::runtime_error("Invalid Drive image scratch or batch");
+    const auto kernel = !direct.pixels ? shade<true,false>
+        : W==960 && H==640 ? shade<true,true,640>
+        : W==960 && H==443 ? shade<true,true,443>
+        : shade<true,true>;
+    launch_graph::launchOrRecord(stream,record,kernel,
+        dim3((padded+255)/256,B),dim3(256),0u,W,H,Cameras{views,ids,B},states,
+        (__half*)pixelGrad,pixelGradientScale(W*H),reinterpret_cast<const __half*>(raw),direct);
     if(host.depthWeight>0.f || host.matteWeight>0.f)
         launch_graph::launchOrRecord(stream,record,lidarGrad,dim3((host.rayCount+3)/4,B),dim3(128),0u,
            P,W,H,Cameras{views,ids,B},states,ranges,pointList,splats,(Mean2DConicColorGrad*)grads,opacityGrad);
 }
-void driveUpdate(int B,const float* views,CameraImageIndices ids,cudaStream_t stream,launch_graph::List* record) {
+void driveUpdate(int B,const float* views,CameraImageIndices ids,int P,const unsigned* visible,
+                 const unsigned* clamped,const float* gradients,cudaStream_t stream,launch_graph::List* record) {
+    if(host.tintKnots && host.tintLR>0.f)
+        launch_graph::launchOrRecord(stream,record,tintStep,dim3((host.rigid+127)/128),dim3(128),0u,
+                                      Cameras{views,ids,B},P,visible,clamped,gradients);
     launch_graph::launchOrRecord(stream,record,skyStep,dim3(512),dim3(128),0u);
     launch_graph::launchOrRecord(stream,record,reduceCameraGradients,dim3(18,B),dim3(kDriveShards),0u,
                                  Cameras{views,ids,B});
     launch_graph::launchOrRecord(stream,record,poseStep,dim3(1),dim3(32,B),0u,Cameras{views,ids,B});
     const Cameras cam{views,ids,B};
-    launch_graph::launchOrRecord(stream,record,motionAdjoint,dim3(host.chunks,B),dim3(128),0u,cam);
+    if(host.fields || host.bodies)
+        launch_graph::launchOrRecord(stream,record,motionAdjoint,dim3(host.chunks,B),dim3(128),0u,cam);
     launch_graph::launchOrRecord(stream,record,actorStep,dim3(host.actors,B),dim3(32),0u,cam);
     if(host.fields)
         launch_graph::launchOrRecord(stream,record,fieldStep,dim3((3*host.knots*host.axes*host.fields+255)/256),dim3(256),0u);

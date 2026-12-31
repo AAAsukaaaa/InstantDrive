@@ -88,6 +88,6 @@ namespace CudaRasterizer
 		return (size_t)B * width * (2 * pixel2Rows((size_t)height));
 	}
 
-	constexpr int kPairSortPasses = radix_sort::passes(kTieDepthBits, kPairKeyDepthBudget);
-	static_assert(kPairSortPasses % 2 == 1, "the pair sort reuses the input buffer as spare");
+	constexpr int kPairSortPasses = radix_sort::passes(0, kPairKeyDepthBudget);
+	static_assert(kPairSortPasses % 2 == 0, "the sorted pairs return to the input buffer");
 }

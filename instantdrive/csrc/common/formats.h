@@ -4,6 +4,13 @@
 #include <type_traits>
 #include "common/batch.h"
 
+// Null target keeps the spatial SSIM loss. Single-view photometric passes
+// retain their target through the training replay log.
+struct PhotometricTarget {
+    const std::uint8_t* pixels = nullptr;
+    float l1 = 0.f, l2 = 0.f, contrast = 0.f;
+};
+
 namespace STORAGE
 {
 using Parameter = float;
@@ -65,7 +72,7 @@ constexpr float kHalfColorScale = 128.0f;
 constexpr float kHalfColorInvScale = 1.0f / kHalfColorScale;
 
 constexpr int kPairKeyDepthBudget = 32;
-constexpr int kTieDepthBits = 8;
+constexpr int kMinPairDepthBits = 8;
 constexpr int kMortonAxisBits = 21;
 
 namespace FORWARD

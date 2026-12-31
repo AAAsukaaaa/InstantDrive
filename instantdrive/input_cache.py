@@ -52,6 +52,7 @@ def signature(args):
         args.seed,
         args.width,
         args.decode,
+        getattr(args, "support_radius", 0),
         args.vehicle_cap,
         args.deform_cap,
         args.adaptive_vehicles,

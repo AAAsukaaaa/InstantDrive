@@ -12,8 +12,30 @@ void bindDriveApi(py::module_& m) {
         driveProbe(frame,xyz.data_ptr<float>(),int(xyz.size(0)),c10::cuda::getCurrentCUDAStream());
     });
     m.def("bind_actors", [](const std::vector<int>& i, const std::vector<float>& f, const std::vector<at::Tensor>& ts) {
-        TORCH_CHECK(i.size()==16 && f.size()==11, "Invalid InstantDrive settings");
+        TORCH_CHECK((i.size()==16 || i.size()==22) && (f.size()==11 || f.size()==17), "Invalid InstantDrive settings");
         Drive a{};
+        a.actorLogMax = f.size()==17 ? f[16] : 0.f;
+        TORCH_CHECK(a.actorLogMax<=0 && a.actorLogMax>=-8.f, "Invalid covariance schedule");
+        a.separateUntil = i.size()==22 ? i[20] : 0;
+        a.mixEvery = i.size()==22 ? i[21] : 0;
+        TORCH_CHECK(a.separateUntil>=0 && a.mixEvery>=0, "Invalid foreground schedule");
+        a.actorPeriod = i.size()==22 ? i[19] : 1;
+        TORCH_CHECK(a.actorPeriod>=1 && a.actorPeriod<=15,"Invalid actor SH cycle");
+        a.tintKnots = i.size()==22 ? i[18] : 0;
+        a.tintLR = f.size()==17 ? f[15] : 0.f;
+        TORCH_CHECK((!a.tintKnots || (a.tintKnots>=2 && a.tintKnots<=128)) &&
+                    a.tintLR>=0.f && a.tintLR<=.1f, "Invalid actor appearance spline");
+        a.shPeriod = i.size()==22 ? i[16] : 1;
+        a.shCycleStart = i.size()==22 ? i[17] : 0;
+        a.shGain = f.size()==17 ? f[11] : 1.f;
+        a.filterVariance = f.size()==17 ? f[12] : .3f;
+        a.transmittanceStop = f.size()==17 ? f[13] : 1.f/8192;
+        a.supportWeight = f.size()==17 ? f[14] : 1.f;
+        TORCH_CHECK(a.filterVariance>=.02f && a.filterVariance<=2.f && a.transmittanceStop>0.f &&
+                    a.transmittanceStop<=.02f && a.supportWeight>=0.f &&
+                    a.supportWeight<=32.f,"Invalid drive raster settings");
+        TORCH_CHECK(a.shPeriod>0 && a.shPeriod<=15 && a.shCycleStart>=0 && a.shGain>0.f && a.shGain<=8.f,
+                    "Invalid appearance optimizer schedule");
         int n=0;
         a.rigid=i[n++]; a.frames=i[n++]; a.skySize=i[n++]; a.capacity=i[n++];
         a.rayCount=i[n++]; a.steps=i[n++]; a.stride=i[n++]; a.maxPixels=i[n++];
@@ -71,6 +93,22 @@ void bindDriveApi(py::module_& m) {
         a.jointState=(float*)take(t*h*24*32);
         a.tree=(int2*)take(24*2,at::kInt);
         a.sideCoords=(float2*)take(4LL*(a.rigid-6890*h-a.carPoints));
+        if(a.tintKnots) {
+            const int64_t count=int64_t(a.tintKnots)*a.rigid;
+            TORCH_CHECK(count<=INT32_MAX,"Too many temporal colors");
+            a.tintCount=int(count);
+            if(a.steps) {
+                a.tintLayout=(const int4*)take(4LL*a.actors,at::kInt);
+                TORCH_CHECK(n<int(ts.size()) && ts[n].numel()>0 && ts[n].numel()<=4*count
+                            && ts[n].numel()%4==0, "Invalid packed temporal color storage");
+                a.tintCount=int(ts[n].numel()/4);
+            }
+            a.tint=(float4*)take(4LL*a.tintCount);
+            if(a.steps) {
+                a.tintMean=(float4*)take(4LL*a.tintCount);
+                a.tintVariance=(float4*)take(4LL*a.tintCount);
+            }
+        }
         TORCH_CHECK(n==int(ts.size()),"Unexpected tensors in drive binding");
         bindDrive(a);
     });

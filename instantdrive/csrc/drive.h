@@ -6,6 +6,15 @@
 // Camera input and object transforms are row-major. The rasterizer's views are
 // column-major, with normalized principal offsets and a UID in the bottom row.
 struct Drive {
+    int shPeriod, shCycleStart, actorPeriod;
+    int separateUntil, mixEvery;
+    float actorLogMax;
+    // A linear spline of bounded RGB residuals on the protected actor prefix.
+    int tintKnots,tintCount;
+    const int4* tintLayout;
+    float tintLR;
+    float4 *tint, *tintMean, *tintVariance;
+    float shGain, filterVariance, transmittanceStop, supportWeight;
     int rigid, frames, skySize, capacity, rayCount, steps, stride, maxPixels;
     float depthWeight, maskWeight, skyLR, affineLR, cameraLR, objectLR, dynamic, matteWeight;
     float *view, *center, *reference, *refObject, *object, *objectView;
@@ -47,6 +56,26 @@ static __constant__ Drive ds;
 #define DRIVE_SETTER(NAME) \
     void NAME(Drive a) { auto e=cudaMemcpyToSymbol(ds,&a,sizeof(Drive)); \
         if (e!=cudaSuccess) throw std::runtime_error(cudaGetErrorString(e)); }
+// Training stores only the lifetime of a track. Inference accepts the dense
+// interchange layout, including coefficients edited outside the trainer.
+__device__ __forceinline__ int driveTintIndex(int i,int k,int& stride) {
+    if(!ds.tintLayout) {
+        stride=ds.rigid;
+        return k*stride+i;
+    }
+    const int4 info=ds.tintLayout[ds.owner[i]];
+    stride=info.z;
+    const int pos=info.x+i+(k-info.y)*stride;
+    if(k>=info.y && k<info.w && unsigned(pos)<unsigned(ds.tintCount)) return pos;
+    atomicExch(ds.counter+2,1);
+    return -1;
+}
+__device__ __forceinline__ int driveTintFrame(int frame,float& blend) {
+    float t=frame*((ds.tintKnots-1.f)/max(1,ds.frames-1));
+    const int slot=min(int(t),ds.tintKnots-2);
+    blend=__saturatef(t-slot);
+    return slot;
+}
 #endif
 
 #ifdef DRIVE_LAUNCH
@@ -57,6 +86,7 @@ void driveComposite(int B, int W, int H, const float* views, CameraImageIndices 
     void *color, cudaStream_t stream, launch_graph::List* record);
 void driveGradients(int B, int P, int W, int H, const float* views, CameraImageIndices ids, const uint32_t* states,
     const uint32_t* pixelGrad, const uint2* ranges, const uint32_t* pointList, const Mean2DConicOpacity* splats,
-    float* grads, float* opacityGrad, cudaStream_t stream, launch_graph::List* record);
-void driveUpdate(int B, const float* views, CameraImageIndices ids, cudaStream_t stream, launch_graph::List* record);
+    float* grads, float* opacityGrad, const __half2* raw, PhotometricTarget direct, cudaStream_t stream, launch_graph::List* record);
+void driveUpdate(int B, const float* views, CameraImageIndices ids, int P, const unsigned* visible,
+                 const unsigned* clamped, const float* gradient, cudaStream_t stream, launch_graph::List* record);
 #endif

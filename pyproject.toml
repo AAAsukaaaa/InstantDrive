@@ -22,6 +22,9 @@ dependencies = [
   "packaging>=23",
 ]
 
+[project.optional-dependencies]
+gzip = ["isal>=1.7,<2"]
+
 [project.urls]
 Repository = "https://github.com/AAAsukaaaa/InstantDrive"
 Issues = "https://github.com/AAAsukaaaa/InstantDrive/issues"

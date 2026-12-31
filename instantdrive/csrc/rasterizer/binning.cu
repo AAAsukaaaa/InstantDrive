@@ -104,203 +104,63 @@ static FillRegion prologueRegion(unsigned int* ptr, unsigned int words, unsigned
 }
 }
 
-static_assert(radix_sort::passes(kTieDepthBits, kPairKeyDepthBudget) % 2 == 1,
-	"the binning sort needs an odd pass count");
-
+// All bits of the composite (tile, depth) key are radix-sorted. The payload
+// occupies the two ends of the word. Deterministic tie breaking is then
+// necessary only for exactly coincident quantized depths within a tile.
 __device__ __forceinline__ uint32_t keyPayload(uint2 key, uint32_t low_mask)
 {
 	return (key.x & low_mask) | (key.y & ~low_mask);
 }
 
-__device__ __forceinline__ bool keySortedEqual(uint2 a, uint32_t b_lo, uint32_t b_tile, uint32_t low_mask,
-	uint32_t tie_max)
-{
-	return (a.y & low_mask) == b_tile && (a.x ^ b_lo) <= tie_max;
-}
-
-__device__ __forceinline__ uint32_t binningTieDepth(uint32_t lo, int packed_begin_bit)
-{
-	return (lo >> packed_begin_bit) & ((1u << kTieDepthBits) - 1u);
-}
-
-template <uint32_t BIT>
-__device__ __forceinline__ uint32_t ballotBit(uint32_t x)
-{
-	uint32_t r;
-	asm volatile("{\n\t.reg .pred p;\n\t.reg .b32 t;\n\tand.b32 t, %1, %2;\n\tsetp.ne.u32 p, t, 0;\n\t"
-		"vote.sync.ballot.b32 %0, p, 0xffffffff;\n\t}" : "=r"(r) : "r"(x), "n"(BIT));
-	return r;
-}
-
-template <int K>
-__device__ __forceinline__ uint32_t bitToMask(uint32_t x)
-{
-	uint32_t r;
-	asm("{\n\t.reg .b32 t;\n\tshl.b32 t, %1, %2;\n\tshr.s32 %0, t, 31;\n\t}" : "=r"(r) : "r"(x), "n"(31 - K));
-	return r;
-}
-
-struct TieDepthBits
-{
-	uint32_t bit[kTieDepthBits];
-};
-
-__device__ __forceinline__ TieDepthBits tieDepthBits(uint32_t q)
-{
-	static_assert(kTieDepthBits == 8, "one bitToMask per depth bit");
-	return {{bitToMask<0>(q), bitToMask<1>(q), bitToMask<2>(q), bitToMask<3>(q), bitToMask<4>(q), bitToMask<5>(q),
-		bitToMask<6>(q), bitToMask<7>(q)}};
-}
-
-template <int K>
-__device__ __forceinline__ void tieDepthBit(uint32_t x, const TieDepthBits& q, uint32_t& lt, uint32_t& le)
-{
-	const uint32_t ones = ballotBit<1u << K>(x);
-	lt = (lt & ~ones) | (q.bit[K] & (lt | ~ones));
-	le = (le & ~ones) | (q.bit[K] & (le | ~ones));
-}
-
-__device__ __forceinline__ void warpTieDepthMasks(uint32_t x, const TieDepthBits& q, uint32_t& lt, uint32_t& le)
-{
-	static_assert(kTieDepthBits == 8, "one tieDepthBit per depth bit");
-	lt = 0u;
-	le = 0xFFFFFFFFu;
-	tieDepthBit<0>(x, q, lt, le);
-	tieDepthBit<1>(x, q, lt, le);
-	tieDepthBit<2>(x, q, lt, le);
-	tieDepthBit<3>(x, q, lt, le);
-	tieDepthBit<4>(x, q, lt, le);
-	tieDepthBit<5>(x, q, lt, le);
-	tieDepthBit<6>(x, q, lt, le);
-	tieDepthBit<7>(x, q, lt, le);
-}
-
-__device__ __forceinline__ uint32_t warpTieDepthBelow(uint32_t x, const TieDepthBits& q)
-{
-	uint32_t lt, le;
-	warpTieDepthMasks(x, q, lt, le);
-	return lt;
-}
-
-__device__ __forceinline__ uint32_t warpTieIdRank(uint32_t same, uint32_t before, uint32_t v, uint32_t value)
-{
-	uint32_t rank = 0;
-	while (__any_sync(kFullMask, same != 0u))
-	{
-		const int src = same != 0u ? __ffs((int)same) - 1 : 0;
-		const uint32_t w = __shfl_sync(kFullMask, v, src);
-		if (same != 0u)
-		{
-			rank += w < value || (w == value && ((before >> src) & 1u) != 0u);
-			same &= same - 1u;
-		}
-	}
-	return rank;
-}
-
 constexpr int kTileRangeThreads = 256;
-
 __global__ void __launch_bounds__(kTileRangeThreads) identifyTileRangesAndRankTies(
-	const unsigned int* __restrict__ d_count, unsigned int cap, int num_tiles, int packed_begin_bit, uint32_t low_mask,
-	uint32_t tie_max, const uint64_t* __restrict__ point_list_keys_ids, uint32_t* __restrict__ point_list,
-	uint2* __restrict__ ranges)
+	const unsigned int* __restrict__ d_count, unsigned int cap, int num_tiles, uint32_t low_mask,
+	const uint64_t* __restrict__ packed, uint32_t* __restrict__ point_list, uint2* __restrict__ ranges)
 {
 	const uint32_t count = d_count == nullptr ? cap : clampedCount(d_count, cap);
 	const uint32_t stride = cg::this_grid().size();
-	const uint2* __restrict__ keys = reinterpret_cast<const uint2*>(point_list_keys_ids);
-	const int lane = (int)(threadIdx.x & 31u);
+	const uint2* __restrict__ keys = reinterpret_cast<const uint2*>(packed);
 	const uint2 none = make_uint2(0xFFFFFFFFu, 0xFFFFFFFFu);
-	const uint32_t first = cg::this_grid().thread_rank();
-	uint2 ahead = first < count ? keys[first] : none;
-	for (uint32_t base = first - (uint32_t)lane; base < count; base += stride)
+	for (uint32_t idx = cg::this_grid().thread_rank(); idx < count; idx += stride)
 	{
-		const uint32_t idx = base + (uint32_t)lane;
-		const bool in = idx < count;
-		const uint2 key = ahead;
-		ahead = idx + stride < count ? keys[idx + stride] : none;
-		const uint2 prev = in ? keys[idx - (idx != 0u)] : none;
-		const uint2 next = in ? keys[min(idx + 1u, count - 1u)] : none;
-		const uint32_t splat = keyPayload(key, low_mask);
+		const uint2 key = keys[idx];
+		const uint2 prev = idx > 0u ? keys[idx - 1u] : none;
+		const uint2 next = idx + 1u < count ? keys[idx + 1u] : none;
 		const uint32_t tile = key.y & low_mask;
-		const bool valid = tile < (uint32_t)num_tiles;
-
-		uint32_t tie_prev = 0u;
-		uint32_t tie_next = 0u;
-		if (valid)
+		const uint32_t id = keyPayload(key, low_mask);
+		uint32_t slot = idx;
+		if (tile < (uint32_t)num_tiles)
 		{
-			const bool starts = idx == 0u || (prev.y & low_mask) != tile;
-			if (starts)
+			if (!idx || (prev.y & low_mask) != tile)
 				ranges[tile].x = idx;
-			else
-				tie_prev = (prev.x ^ key.x) <= tie_max;
-
-			const bool ends = idx + 1u == count || (next.y & low_mask) != tile;
-			if (ends)
+			else if ((prev.x ^ key.x) <= low_mask)
+			{
+				// Earlier IDs greater than ours move right. Compare by ID
+				// before using initial index to order identical records.
+				slot -= keyPayload(prev, low_mask) > id;
+				for (uint32_t j = idx - 1u; j > 0u;)
+				{
+					const uint2 k = keys[--j];
+					if ((k.y & low_mask) != tile || (k.x ^ key.x) > low_mask)
+						break;
+					slot -= keyPayload(k, low_mask) > id;
+				}
+			}
+			if (idx + 1u == count || (next.y & low_mask) != tile)
 				ranges[tile].y = idx + 1u;
-			else
-				tie_next = (next.x ^ key.x) <= tie_max;
-		}
-
-		uint32_t point_list_slot = idx;
-		const uint32_t tied = tie_prev | tie_next;
-		if (__any_sync(kFullMask, tied))
-		{
-			const uint32_t tie_depth = binningTieDepth(key.x, packed_begin_bit);
-			const uint32_t equal = __match_any_sync(kFullMask, tie_depth);
-			const uint32_t starts_run = __ballot_sync(kFullMask, tie_prev == 0u);
-			const uint32_t heads = starts_run | 1u;
-			const uint32_t upto = kFullMask >> (31 - lane);
-			const int head = 31 - __clz((int)(heads & upto));
-			const uint32_t later = heads & ~upto;
-			const uint32_t run = tied ? ((later & (0u - later)) - 1u) & (0u - (1u << head)) : 0u;
-			const uint32_t self = 1u << lane;
-			const TieDepthBits tie_bits = tieDepthBits(tie_depth);
-			const uint32_t below = warpTieDepthBelow(tie_depth, tie_bits);
-			uint32_t rank = __popc(below & run) + warpTieIdRank(equal & run & ~self, self - 1u, splat, splat);
-			uint32_t start = base + (uint32_t)head;
-			const bool first_run = tied && head == 0;
-			const bool last_run = tied && (run >> 31) != 0u;
-			uint32_t lt, le;
-			if ((starts_run & 1u) == 0u)
+			else if ((next.x ^ key.x) <= low_mask)
 			{
-				const uint32_t ref_lo = __shfl_sync(kFullMask, key.x, 0);
-				const uint32_t ref_tile = __shfl_sync(kFullMask, tile, 0);
-				for (uint32_t c = base; c > 0u;)
+				slot += keyPayload(next, low_mask) < id;
+				for (uint32_t j = idx + 2u; j < count; ++j)
 				{
-					c -= 32u;
-					const uint2 k = keys[c + (uint32_t)lane];
-					const uint32_t m = __ballot_sync(kFullMask, keySortedEqual(k, ref_lo, ref_tile, low_mask, tie_max));
-					const uint32_t part = first_run ? m : 0u;
-					warpTieDepthMasks(binningTieDepth(k.x, packed_begin_bit), tie_bits, lt, le);
-					rank += __popc(lt & part) + warpTieIdRank(le & ~lt & part, kFullMask, keyPayload(k, low_mask),
-						splat);
-					if (first_run)
-						start = c + (uint32_t)(32 - __popc(m));
-					if (m != kFullMask)
+					const uint2 k = keys[j];
+					if ((k.y & low_mask) != tile || (k.x ^ key.x) > low_mask)
 						break;
+					slot += keyPayload(k, low_mask) < id;
 				}
 			}
-			if (__shfl_sync(kFullMask, tie_next, 31))
-			{
-				const uint32_t ref_lo = __shfl_sync(kFullMask, key.x, 31);
-				const uint32_t ref_tile = __shfl_sync(kFullMask, tile, 31);
-				for (uint32_t c = base + 32u; c < count; c += 32u)
-				{
-					const uint32_t j = c + (uint32_t)lane;
-					const uint2 k = j < count ? keys[j] : none;
-					const uint32_t m = __ballot_sync(kFullMask, keySortedEqual(k, ref_lo, ref_tile, low_mask, tie_max));
-					const uint32_t part = last_run ? m : 0u;
-					warpTieDepthMasks(binningTieDepth(k.x, packed_begin_bit), tie_bits, lt, le);
-					rank += __popc(lt & part) + warpTieIdRank(le & ~lt & part, 0u, keyPayload(k, low_mask), splat);
-					if (m != kFullMask)
-						break;
-				}
-			}
-			if (tied)
-				point_list_slot = start + rank;
 		}
-		if (in)
-			point_list[point_list_slot] = splat;
+		point_list[slot] = id;
 	}
 }
 
@@ -572,10 +432,9 @@ void CudaRasterizer::recordTileRanges(launch_graph::List& list, const BinningSta
 	const unsigned int* emit_counter, int sort_capacity, int num_tiles, int packed_begin_bit, int sms)
 {
 	const uint32_t low_mask = (1u << packed_begin_bit) - 1u;
-	const uint32_t tie_max = 0xFFFFFFFFu >> (kPairKeyDepthBudget - kTieDepthBits - packed_begin_bit);
 	list.add(identifyTileRangesAndRankTies, dim3(identifyTileRangesGrid(sort_capacity, sms)), dim3(kTileRangeThreads), 0u,
-		emit_counter, (unsigned int)sort_capacity, num_tiles, packed_begin_bit, low_mask, tie_max,
-		binning.point_list_keys_ids, binning.point_list, image.ranges);
+		emit_counter, (unsigned int)sort_capacity, num_tiles, low_mask,
+		binning.point_list_keys_ids_unsorted, binning.point_list, image.ranges);
 }
 
 void CudaRasterizer::recordBucketOffsets(launch_graph::List& list, int num_tiles, const ImageState& image,

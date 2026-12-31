@@ -87,7 +87,7 @@ def train(args, start_wall):
         bg_color=(0.0, 0.0, 0.0),
     )
     state = prepare_training_state(scene, opt, schedule)
-    if args.profile == "fast960" and (
+    if args.profile in ("fast960", "turbo960") and (
         views.coverage["warmup_views"] or views.coverage["views_with_all_native_pixels"] != meta["images"]
     ):
         raise RuntimeError("Incomplete native training grid")
@@ -98,12 +98,19 @@ def train(args, start_wall):
     min_free = torch.cuda.mem_get_info()[0]
     max_extra = 0
     max_count = len(g.get_xyz)
-    desktop_window = 32 if args.profile in ("fast960", "quality8") else 128
-    for step in range(1, opt.iterations):
-        state.train_step(step)
+    desktop_window = 32 if args.profile in ("quality8", "fast960", "turbo960") else 128
+    checkpoints = set(schedule.density_iterations)
+    checkpoints.update(range(1000, opt.iterations, 1000))
+    checkpoints.update((1, 200, 400, 600, 800, opt.iterations - 1))
+    if args.profile != "quality":
+        checkpoints.update(range(desktop_window, opt.iterations, desktop_window))
+    first = 1
+    for step in sorted(i for i in checkpoints if 1 <= i < opt.iterations):
+        state.train_range(first, step)
+        first = step + 1
         if step in schedule.density_iterations:
             state.densify_and_prune(step)
-            if args.profile in ("quality8", "fast960") and step in (400, 700, 1000, 1600, 1900):
+            if args.profile in ("quality8", "fast960", "turbo960") and step in (400, 700, 1000, 1600, 1900):
                 torch.cuda.empty_cache()
             max_count = max(max_count, len(g.get_xyz))
             if max_count > args.capacity // 2:
@@ -169,6 +176,8 @@ def train(args, start_wall):
         tracked_by_class=dict(Counter(t["kind"] for t in actors.tracks)),
         tracked_by_model=dict(Counter(t["node"] for t in actors.tracks)),
         actor_points=n,
+        appearance_slots=len(views.temporal_rgb) if views.temporal_rgb is not None else 0,
+        dense_appearance_slots=views.tint_knots * n,
         peak_points=max_count,
         point_limit=args.capacity // 2,
         all_views=meta["images"],
@@ -181,6 +190,8 @@ def train(args, start_wall):
         peak_reserved_mib=round(torch.cuda.max_memory_reserved() / MIB, 2),
         max_sampled_driver_buffers_mib=round(max_extra / MIB, 2),
         updates_verified=int(counts[1]),
+        direct_rgb_updates=int(counts[3]),
+        spatial_loss_updates=int(counts[1] - counts[3]),
         finite_faults=int(counts[2]),
         max_warp_m=float(actors.field[..., :3].abs().max()) if actors.warps else 0.0,
     )

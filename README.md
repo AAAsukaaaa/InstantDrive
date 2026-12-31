@@ -1,6 +1,6 @@
 # InstantDrive
 
-[简体中文](README.zh-CN.md) · [Installation](#installation) · [Input layout](#processed-waymo-data) · [Benchmarks](docs/benchmarks.md) · [Architecture](docs/architecture.md)
+[简体中文](README.zh-CN.md) · [Installation](#installation) · [Input layout](#processed-waymo-data) · [Benchmarks](docs/benchmarks.md) · [Architecture](docs/architecture.md) · [Editing](#editable-960-pixel-scenes)
 
 InstantDrive reconstructs a moving street scene from synchronized five-camera Waymo images, LiDAR and annotated object tracks. A single GPU jointly fits the background, moving vehicles, deformable pedestrians and cyclists, camera corrections, a sky cube and photometric residuals. The resulting `model.pt` renders in a fresh process without the dataset or either upstream repository.
 
@@ -32,7 +32,7 @@ Set `CUDA_HOME` to the toolkit root when multiple versions are installed. On Win
 
 ### GPU smoke test without Waymo data
 
-Set `INSTANTDRIVE_TEST_CUDA=1` in your shell and run the tests again. The optional test builds a small synthetic five-camera sequence in a temporary directory, fits 1,600 updates, checks all 40 input views, reloads the checkpoint and verifies PNG rendering. It needs neither a download nor a body template.
+Set `INSTANTDRIVE_TEST_CUDA=1` in your shell and run the tests again. The optional tests build a synthetic five-camera sequence in a temporary directory, run 1,600, 2,100 and 5,200 update smoke tests and check view coverage, independent reload, rendering, editable layers and the live CUDA buffers. They require no external data or body template.
 
 ```powershell
 $env:INSTANTDRIVE_TEST_CUDA = "1"
@@ -62,12 +62,35 @@ python -m instantdrive render outputs\000 --camera 0 --frames 0 50 100 --images 
 | Profile | Training width | Updates | Initial static points, up to | Total point limit |
 | --- | ---: | ---: | ---: | ---: |
 | `quality` | 960 | 41,400 | 900,000 | 3,600,000 |
+| `turbo960` | 960 | 41,400 | 572,000 or 906,000 | 935,000 or 1,735,000 |
 | `fast960` | 960 | 41,400 | 596,000 or 840,000 | 880,000 or 1,390,000 |
 | `quality8` | 960 | 41,400 | 900,000 | 2,000,000 |
 | `laptop` | 640 | 16,000 | 300,000 | 1,050,000 |
 | `compact` | 480 | 10,000 | 185,000 | 640,000 |
 
 `auto` selects a profile using free GPU memory at startup. It prefers `quality` from 13 GiB free, `laptop` from 5,000 MiB and `compact` from 3,100 MiB. These thresholds are estimates for sequences of about 200 frames. Every preset uses every frame and all five cameras. Choose `compact` to leave additional margin for other applications. Each GPU process owns one scene. Use `CUDA_VISIBLE_DEVICES` to select the GPU.
+
+### Editable 960-pixel scenes
+
+Use `turbo960` to fit all five cameras at native width for 41,400 optimizer updates and save independent layers. The training grid is 960 × 640 for the three forward cameras and 960 × 443 for the two side cameras on the Waymo examples. The profile needs at least 5,100 MiB free. It uses the larger background budget with up to eight tracks, fewer than 32,000 actor points and at least 5,500 MiB free. Other profiles accept `--layers`. Use `--no-layers` to keep just the inference checkpoint.
+
+```bash
+python -m instantdrive train --data /datasets/waymo_processed --scene 066 --profile turbo960 -o outputs/066_turbo --verify
+python -m instantdrive verify outputs/066_turbo
+python -m instantdrive edit outputs/066_turbo/layers --actor 52 --camera 0 --frame 0
+```
+
+The desktop editor uses Tk, Pillow and the CUDA renderer. Pick a track to change its translation, heading or visibility. Add keyframes to animate local changes to its trajectory. Right-click to brush the static world. Switch to the selected-object view to brush only that actor in local coordinates. **Ctrl+S** saves a copy, a replayable changes file and a new editable layer directory. A vehicle can permanently obscure the background. Moving it may reveal missing or contaminated geometry.
+
+For a headless workflow, export a previous checkpoint, move a vehicle and render a frame. Use a fresh path for each output. Track IDs vary by scene.
+
+```bash
+python -m instantdrive export-layers outputs/066 -o outputs/layers066 --frame 0
+python -m instantdrive compose outputs/layers066 --move 52 0 -1.65 0 --yaw 52 -12 --frame 0 -o outputs/changed
+python -m instantdrive render outputs/changed --images --no-video --frames 0 --camera 0 -o outputs/preview
+```
+
+Keep the entire layer directory. `static.ply` is in world coordinates and `actors/*.ply` are in object coordinates. `actors/*.json` contain poses and visibility. `dynamic.ply` is a world-space snapshot of one frame. Recomposition uses the local files, temporal color, motion, sky, cameras and SH layout. See the [editing guide in Chinese](docs/editing.zh-CN.md) and [representation details](docs/architecture.md#editable-checkpoints). When layers are enabled, `train.json` reports `wall_with_layers_sec` in addition to training and checkpoint time. Optional accelerated gzip decoding is available with `python -m pip install --no-build-isolation -e ".[gzip]"`.
 
 ### Full-width training on 8 GB cards
 
