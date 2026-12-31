@@ -1,6 +1,6 @@
 # InstantDrive 部署与重建
 
-[项目主页](../README.zh-CN.md) · [英文版](deployment.md) · [场景编辑](editing.zh-CN.md) · [测量方法](benchmarks.md)
+[项目主页](../README.zh-CN.md) · [英文版](deployment.md) · [场景编辑](editing.zh-CN.md) · [复测与计时](benchmark-4090.zh-CN.md) · [历史记录](benchmarks.md)
 
 成功部署的标志是训练命令运行完毕、独立进程能重新加载检查点、五路相机都能渲染，并且移动一个实例后可以保存新副本。下面从空环境走到这四项检查。已有项目可从第 3 节开始。
 
@@ -233,7 +233,7 @@ foreach ($S in '000', '066') {
 | `layers/` | 下面包含 `static.ply`、`actors/`、`actors.csv`、`layers.json`、`environment.pt` 和单帧 `dynamic.ply` |
 | `metrics/render.json`、`metrics/frame_metrics.csv` | 按相机和整场景汇总的分数与逐视角明细 |
 
-计时使用 `training_sec` 对比训练，`wall_sec` 比较运行到保存模型的累计时间，`wall_with_layers_sec` 比较交付可编辑图层所需的累计时间。这些列有重叠，不能相加。完整读回、评分、视频和首次编译单独计算。
+计时使用 `training_sec` 对比训练，`wall_sec` 比较运行到保存模型的累计时间，`wall_with_layers_sec` 比较交付可编辑图层所需的累计时间。这些列有重叠，不能相加。`--verify` 在写出检查点后生成 15 张参考图，因此写参考图会增加 `wall_with_layers_sec`，不会增加 `wall_sec`。完整读回、评分、视频和首次编译单独计算。
 
 下面的 Bash 示例假定 `RUN` 指向刚生成的 066 运行目录。
 

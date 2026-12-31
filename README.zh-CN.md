@@ -1,6 +1,6 @@
 # InstantDrive
 
-[English](README.md) · [完整部署教程](docs/deployment.zh-CN.md) · [场景编辑教程](docs/editing.zh-CN.md) · [性能记录](docs/benchmarks.md) · [实现说明](docs/architecture.md)
+[English](README.md) · [完整部署教程](docs/deployment.zh-CN.md) · [场景编辑教程](docs/editing.zh-CN.md) · [4090 复测](docs/benchmark-4090.zh-CN.md) · [历史记录](docs/benchmarks.md) · [实现说明](docs/architecture.md)
 
 InstantDrive 将五路相机图像、激光雷达和目标轨迹重建为可编辑的动态高斯场景。背景、车辆、行人、骑行者、天空、相机位姿和色彩校正在同一个 CUDA 训练过程中优化。训练完成后，只用 `model.pt` 即可渲染，复制完整的 `layers/` 可以继续编辑。所需 C++ 与 CUDA 源码已随项目提供。
 
@@ -14,6 +14,19 @@ InstantDrive 将五路相机图像、激光雷达和目标轨迹重建为可编�
 | 已有旧版模型 | `export-layers 运行目录 -o 新图层目录` | 从检查点拆分，无需重训 |
 
 前三种配置都可从第 1 步开始以 **960 像素宽，41,400 次更新**训练。示例数据前三路为 960 × 640，两路侧相机为 960 × 443。`quality` 单独使用时仍保留 649 步半分辨率预热，要求全程 960 时请加 `--full-resolution`。`turbo960` 自带全分辨率设置。`auto` 在 8 GB 显卡上通常会选择 640 宽的 `laptop` 档。
+
+## 单卡 RTX 4090 复测
+
+每格为**纯训练时间中位数 / 原视角全图 PSNR 均值（dB）**。五相机全时序，每个配置用三个种子，从第一步开始使用 960 像素宽，均完成 41,400 次更新。旧版全宽使用原始 v0.1.0 加上关闭半分辨率预热的补丁。
+
+| 场景 | 旧版全宽 | Quality | Turbo | Speed |
+| --- | ---: | ---: | ---: | ---: |
+| 000 | 34.05 s / 31.61 | 31.86 s / 31.58 | 14.43 s / 31.14 | 12.26 s / 30.71 |
+| 066 | 37.30 s / 34.41 | 37.72 s / 34.48 | 16.70 s / 34.60 | 14.39 s / 33.85 |
+
+Quality 与旧版全宽的训练预算匹配。计入可编辑图层和验证参考图，Quality 的累计用时为 38.20 和 47.64 秒。066 的纯训练用时略有增加。Turbo 调整采样和点数预算，在 066 的动态区域提高 1.86 dB，静态区域下降 0.36 dB。000 和 066 的结论不同。详细结果见[实测报告与复现命令](docs/benchmark-4090.zh-CN.md)，包含静态、动态和行人 PSNR、SSIM-Y、LPIPS、五路分相机结果及默认预热对照。
+
+使用 `python tools/compare_4090.py` 可从仓库内的[逐次记录](docs/benchmarks/rtx4090/runs.csv)重新计算主表，不需要 GPU 或数据集。
 
 ## 安装和验证
 

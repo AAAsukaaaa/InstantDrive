@@ -40,6 +40,16 @@ Read `actors.csv` to locate the actor's ID and active ranges. For example, `10..
 6. If an actor leaves a streak after translation, inspect the dynamic layer alone. Apply a local axis limit to the affected region. A value such as 0.25 m caps the standard deviation along each principal axis. Smaller values can leave holes. Inspect adjacent frames and cameras before saving. Setting this brush parameter to 0 disables the limit.
 7. To preserve the apparent horizontal viewing angle after translation, use the heading-alignment control. It derives a yaw correction from the original and edited camera-to-actor bearings. This changes the physical orientation of the vehicle. Check lane alignment. In keyframe mode this affects only the selected keyframe. Other views may still expose unsupported surfaces.
 
+### Check the two layers independently
+
+On 066, select vehicle 52 and open the front camera at frame 144. For other inputs choose a clearly visible vehicle. The strong colors in this exercise make the two selections easy to inspect.
+
+1. In the static view, right-click the road to the right of the vehicle. Try a 0.68 m radius and a warm color increment of 0.44. Apply the brush and switch to the dynamic view. Check that the vehicles have retained their colors.
+2. In the selected-actor view, right-click the rear of vehicle 52. Try a 0.63 m radius and a cool color increment of 0.48. Switch to the composite and move through time. The warm mark should stay on the road and the cool mark should move with the car.
+3. Use Ctrl+Shift+S before undoing the edits if you want to keep a record. Press Ctrl+Z once to restore the car while keeping the road mark. Press it a second time to restore the road.
+
+We used the [Quality seed 0 result](benchmark-4090.md) to check the front camera at frames 110, 144 and 178. After saving the edited scene and reopening its exported layers, all three 8-bit images matched the preview pixel for pixel. Replay a brush log on the very same source layers, as Gaussian positions and ordering can change between fits.
+
 ## 3. Save a copy or replay a log
 
 | Shortcut | Result |
@@ -122,8 +132,13 @@ A removed vehicle may uncover residual color, a hole or unobserved texture. For 
 
 ```bash
 python -m instantdrive estimate-road "$L" --actor 52 --frame 144 --camera 0 -o "$E/road"
-python -m instantdrive render "$E/road/layers" --changes "$J" --camera 0 --frames 144 --images --no-video -o "$E/road-preview"
+python -m instantdrive render "$L" --changes "$J" --camera 0 --frames 110 134 144 154 178 --images --no-video -o "$E/raw-comparison"
+python -m instantdrive render "$E/road/layers" --changes "$J" --camera 0 --frames 110 134 144 154 178 --images --no-video -o "$E/road-preview"
+# Desktop sessions only
+python -m instantdrive edit "$E/road/layers" --changes "$J"
 ```
+
+Compare the two copies of `144_0.png` before changing the trajectory. In the tested 066 scene, moving track 52 revealed window and taillight colors at its previous location. The estimated road reduced these remnants. Inspect the crosswalk, texture and shadow at both ends of the motion as well. Use the original model for reconstruction scores.
 
 `estimate.json` records the estimate and `surface.ply` contains the added surface. Avoid using this approximation on pedestrians, steep slopes or multilevel roads. For training-time size constraints, add `--max-actor-scale 0.65` to `train`. The limit applies to dynamic Gaussian standard deviations at initialization and updates. The accepted range is 0.001–1000 m. Inspect both edited and original views for quality changes.
 

@@ -1,6 +1,6 @@
 # InstantDrive
 
-[简体中文](README.zh-CN.md) · [Deployment](docs/deployment.md) · [Scene editing](docs/editing.md) · [Measurements](docs/benchmarks.md) · [Architecture](docs/architecture.md)
+[简体中文](README.zh-CN.md) · [Deployment](docs/deployment.md) · [Scene editing](docs/editing.md) · [RTX 4090](docs/benchmark-4090.md) · [Earlier results](docs/benchmarks.md) · [Architecture](docs/architecture.md)
 
 InstantDrive turns a five-camera Waymo sequence, LiDAR returns and tracks into an editable 3D Gaussian scene. One CUDA training loop fits the street, moving vehicles, pedestrians, cyclists, sky, cameras and color corrections. A saved scene renders without the dataset. The repository includes the C++ and CUDA code adapted from [InstantGS](https://github.com/jonggul2/InstantGS) and [DriveStudio](https://github.com/ziyc/drivestudio).
 
@@ -14,6 +14,19 @@ InstantDrive turns a five-camera Waymo sequence, LiDAR returns and tracks into a
 | Edit a saved checkpoint | `export-layers RUN --frame 144 -o NEW_DIR` | A portable layer folder, no retraining |
 
 The 960 presets keep the sensor aspect ratios. In our five-camera sequences the three front cameras render at 960 × 640 and both side cameras at 960 × 443. The original `quality` schedule starts with 649 lower-resolution updates. Use `--full-resolution` for the target width on every update. Both `turbo960` variants already do this. `auto` may choose a narrower profile.
+
+## Single-GPU RTX 4090 measurements
+
+Each cell shows **median training time / mean RGB PSNR in dB at the training views**. Every fit covered all five cameras at 960 pixels wide from the first of 41,400 updates. We used three seeds per configuration. The full-width v0.1.0 control disables its half-resolution warmup.
+
+| Scene | Legacy full | Quality | Turbo | Speed |
+| --- | ---: | ---: | ---: | ---: |
+| 000 | 34.05 s / 31.61 | 31.86 s / 31.58 | 14.43 s / 31.14 | 12.26 s / 30.71 |
+| 066 | 37.30 s / 34.41 | 37.72 s / 34.48 | 16.70 s / 34.60 | 14.39 s / 33.85 |
+
+Quality matches the control's training budget. Time through editable layer export, including reference images, was 38.20 and 47.64 seconds. The Quality training loop took slightly longer on 066. Turbo changes sampling and point budgets. On 066 it gained 1.86 dB on dynamic regions and lost 0.36 dB on static regions. See the [report and reproduction steps](docs/benchmark-4090.md) for static, dynamic and human PSNR, SSIM-Y, LPIPS, per-camera results and default-warmup controls.
+
+Run `python tools/compare_4090.py` to summarize the [individual records](docs/benchmarks/rtx4090/runs.csv) using only the Python standard library.
 
 ## Install
 

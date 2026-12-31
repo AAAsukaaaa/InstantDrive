@@ -1,0 +1,14 @@
+diff --git a/instantdrive/profiles.py b/instantdrive/profiles.py
+index b3896e9..674e56d 100644
+--- a/instantdrive/profiles.py
++++ b/instantdrive/profiles.py
+@@ -148,9 +148,7 @@ def optimizer(args):
+             "--batch_size_until_iter",
+             str(min(args.cutover, n - 1)),
+             "--res_downscales",
+-            "2",
+             "--res_downscale_until_iter",
+-            "650",
+             "--compact_box_mult",
+             ".88",
+             "--position_lr_init",

@@ -1,6 +1,10 @@
 # Reference measurements
 
-These are individual runs on two prepared Waymo sequences. Scene IDs are local preprocessing indices. Reproducing the numbers requires the same frames, tracks, calibrations and masks. They are not performance guarantees.
+## 960 pixels from update 1 on an RTX 4090
+
+See [the three-seed comparison](benchmark-4090.md) or [中文复测报告](benchmark-4090.zh-CN.md) for 24 matched-width fits and four supplementary warmup controls. The [28 individual records](benchmarks/rtx4090/runs.csv), [camera means](benchmarks/rtx4090/camera_means.csv) and [paired changes](benchmarks/rtx4090/paired_frames.csv) are available as CSV. To reproduce the main comparison without a GPU, run `python tools/compare_4090.py` from the repository root.
+
+The historical runs below used two prepared Waymo sequences. Scene IDs are local preprocessing indices. Reproducing these numbers requires the same frames, tracks, calibrations and masks. Other environments and scenes may produce different results.
 
 ## Original Linux server reference (v0.1.0)
 

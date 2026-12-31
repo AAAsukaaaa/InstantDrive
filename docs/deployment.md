@@ -1,6 +1,6 @@
 # Deployment and reconstruction
 
-[Home](../README.md) · [中文](deployment.zh-CN.md) · [Editing](editing.md) · [Benchmark protocol](benchmarks.md)
+[Home](../README.md) · [中文](deployment.zh-CN.md) · [Editing](editing.md) · [RTX 4090 protocol](benchmark-4090.md) · [Earlier measurements](benchmarks.md)
 
 Use a fresh environment, build the extension, run the GPU checks, then fit and reload a real sequence. All commands assume the repository root unless a different path is shown. Replace example paths and GPU indices with your own.
 
@@ -226,7 +226,7 @@ foreach ($S in '000', '066') {
 | `layers/` | `static.ply`, `actors/`, `actors.csv`, `layers.json`, `environment.pt` and a single `dynamic.ply` snapshot |
 | `metrics/render.json` and `metrics/frame_metrics.csv` | Original-view results per scene, camera and frame |
 
-Use `training_sec` for the synchronized optimization loop, `wall_sec` for CLI start through the checkpoint, and `wall_with_layers_sec` for start through layer export. These intervals overlap. Independent verification, first compilation, rendering and full evaluation have separate costs.
+Use `training_sec` for the synchronized optimization loop, `wall_sec` for CLI start through the checkpoint, and `wall_with_layers_sec` for start through layer export. These intervals overlap. The 15 reference renders from `--verify` are saved after the checkpoint. Their cost is included in `wall_with_layers_sec` only. Independent verification, first compilation, rendering and full evaluation have separate costs.
 
 With `RUN` set to the 066 directory, export videos, individual PNGs or a laterally shifted view.
 

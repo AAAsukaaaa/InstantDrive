@@ -59,6 +59,16 @@ python -m instantdrive edit $L --actor 52 --frame 144 --camera 0
 
 普通模式调整整条轨迹的基础偏航。关键帧模式只写入当前帧，保留已有平移，其他帧按既有插值规则过渡。如果物体与相机的距离变化很大，可在多个时刻分别打点。此功能以选定帧和相机为准，其他相机和帧仍可能看到未重建好的区域。
 
+### 验证两个图层可以独立修改
+
+在 066 选中 52 号车，切到前相机第 144 帧。数据和轨迹编号不同时，换成画面里清楚可见的目标。下面用强烈的颜色标出选区。
+
+1. 切到“静态”，右击车辆右侧的路面，选半径约 0.68 米、暖色增量 0.44。点“应用”。此时切到“动态”，检查车辆外观保持原样。
+2. 切到“所选”，右击 52 号车的尾部。用半径约 0.63 米、冷色增量 0.48。切回“合成”，检查两处标记。静态颜色位于道路上，车身颜色跟随车辆。
+3. 按一次 Ctrl+Z，车身应还原，暖色路面仍在。再按一次 Ctrl+Z，路面也应还原。若需复用，撤销之前用 Ctrl+Shift+S 保存记录。
+
+测试使用了[服务器复测](benchmark-4090.zh-CN.md)的 Quality 种子 0 图层。保存后重载，在第 110、144 和 178 帧的前相机检查了 8 位图像，均与保存前的预览逐像素相同。不同训练的高斯位置与顺序会变化，请在本次选区对应的源图层上重放记录。
+
 ## 保存和恢复小型操作记录
 
 反复试改时，点击“保存记录”或按 Ctrl+Shift+S，编辑器只在输出目录下写入 `changes_日期_时间.json`，无需复制模型。它记录偏移与转向、关键帧、可见性、静态与动态笔刷顺序，以及当前相机、帧和选中 ID。点击“打开记录”或按 Ctrl+O 可继续调整。打开记录会替换当前的调整，重复打开同一份记录不会累加位移。Ctrl+Z 可按原顺序撤回笔刷。
@@ -136,7 +146,7 @@ python -m instantdrive export-motion outputs/scene066/layers --frames 144 --only
 python -m instantdrive export-motion outputs/scene066/layers --changes examples/vehicle_066.json --only 52 -o outputs/edited_track
 ```
 
-- 训练时默认保存一份静态层和所有实例的可编辑源文件。每帧一个世界坐标 PLY 的批量导出是可选的额外操作，耗时另计。它最多缓存 128 MiB 的重复顶点和姿态相关数据。
+- 启用 `--layers` 后保存一份静态层和所有实例的可编辑源文件。`turbo960` 默认开启此选项。每帧一个世界坐标 PLY 的批量导出是可选的额外操作，耗时另计。它最多缓存 128 MiB 的重复顶点和姿态相关数据。
 - 帧号从 0 开始。去掉 `--frames` 输出完整序列，066 画质档全目标的 199 帧约需 5 GiB。按需选择帧和目标可减少存储。未启用或当前帧不在有效区间的目标会被跳过，整帧无目标时保留零点 PLY。
 - `sequence.json` 记录场景、单位、目标类别以及每帧点数和文件名。每帧的 `tracks` 中，`begin` 是该 ID 的首点下标，`end` 是下一个区间的起点。索引从 0 开始。
 - 逐帧文件已应用轨迹、形变和该帧的颜色残差。静态层、天空、相机曝光和编辑后使用的原始观察方向引用没有写入动态 PLY。外部工具的着色可能与内置渲染不同。
@@ -197,12 +207,19 @@ python -m instantdrive train --data D:/datasets/waymo_processed --scene 066 --pr
 
 ## 移走车辆后检查遮挡区域
 
-目标移走后，原先一直被遮挡的路面可能出现空洞、残色或阴影。可以从尚未移动、隐藏车辆的原始场景生成一份单独的局部路面估计。以下例子只用于 066 的前车。
+目标移走后，原先一直被遮挡的路面可能出现空洞、残色或阴影。可以从尚未移动、隐藏车辆的原始场景生成一份单独的局部路面估计。以下例子使用 066 的前车。先在原背景上重放一次，再使用相同车辆、相机和关键帧对照路面估计副本。
 
 ```powershell
-python -m instantdrive estimate-road $L --actor 52 --frame 0 --camera 0 -o outputs\road066
-python -m instantdrive edit outputs\road066\layers --actor 52 --frame 0
+$L = 'outputs\scene066\layers'
+$J = 'examples\vehicle_066.json'
+python -m instantdrive render $L --changes $J --camera 0 --frames 110 134 144 154 178 --images --no-video -o outputs\raw-edit066
+python -m instantdrive estimate-road $L --actor 52 --frame 144 --camera 0 -o outputs\road066
+python -m instantdrive render outputs\road066\layers --changes $J --camera 0 --frames 110 134 144 154 178 --images --no-video -o outputs\road-edit066
+# 以下命令需要桌面环境
+python -m instantdrive edit outputs\road066\layers --changes $J
 ```
+
+先比较两个编辑输出目录的 `144_0.png`。在本次 066 的第 144 帧，52 号车横移后原位置可见尾灯和车窗残影。局部估计减轻了这些残影。再查看 110、178 帧，并切到“静态”检查斑马线、路面纹理与阴影。其他目标的轨迹不需要跟着修改。
 
 该操作假设局部路面近似平面，并从已重建的邻域推算纹理。`estimate.json` 记录估计范围和高斯数量，`surface.ply` 保存新增的表面。没有采集到的纹理、车底阴影、标线和其他被遮挡物体可能与真实场景不同。陡坡、立体路口和行人不适合这项操作。重建测评只使用原模型。
 ## 在服务器与本机之间传递
