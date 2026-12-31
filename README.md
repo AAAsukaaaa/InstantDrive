@@ -62,8 +62,8 @@ python -m instantdrive render outputs\000 --camera 0 --frames 0 50 100 --images 
 | Profile | Training width | Updates | Initial static points, up to | Total point limit |
 | --- | ---: | ---: | ---: | ---: |
 | `quality` | 960 | 41,400 | 900,000 | 3,600,000 |
-| `turbo960` | 960 | 41,400 | 572,000 or 906,000 | 935,000 or 1,735,000 |
-| `turbo960 --speed-priority` | 960 | 41,400 | 532,000 or 834,000 | 810,000 or 1,440,000 |
+| `turbo960` | 960 | 41,400 | 597,000 or 948,000 | 1,015,000 or 1,845,000 |
+| `turbo960 --speed-priority` | 960 | 41,400 | 542,000 or 866,000 | 845,000 or 1,580,000 |
 | `fast960` | 960 | 41,400 | 596,000 or 840,000 | 880,000 or 1,390,000 |
 | `quality8` | 960 | 41,400 | 900,000 | 2,000,000 |
 | `laptop` | 640 | 16,000 | 300,000 | 1,050,000 |
@@ -75,7 +75,7 @@ python -m instantdrive render outputs\000 --camera 0 --frames 0 50 100 --images 
 
 `turbo960` prioritizes reconstruction quality by default. Add `--speed-priority` for a smaller static seed budget, tighter screen bounds and less frequent higher-order SH and spatial loss updates. Both modes retain all five native images at every timestamp, 41,400 optimizer updates, the same actor caps and editable exports. Expect a trade-off in fine background detail and structural similarity.
 
-Use `turbo960` to fit all five cameras at native width for 41,400 optimizer updates and save independent layers. The training grid is 960 × 640 for the three forward cameras and 960 × 443 for the two side cameras on the Waymo examples. The profile needs at least 5,100 MiB free. It uses the larger background budget with up to eight tracks, fewer than 32,000 actor points and at least 5,500 MiB free. Other profiles accept `--layers`. Use `--no-layers` to keep just the inference checkpoint.
+Use `turbo960` to fit all five cameras at native width for 41,400 optimizer updates and save independent layers. The training grid is 960 × 640 for the three forward cameras and 960 × 443 for the two side cameras on the Waymo examples. The profile needs at least 5,100 MiB free. It uses the larger background budget with up to eight tracks, fewer than 32,000 actor points and at least 5,500 MiB free. In the 5,100–5,499 MiB range a scene with few moving objects keeps its usual camera and loss schedule with fewer static points. Both modes pack camera targets reversibly on the GPU and expand the current batch on demand. Training with `--verify` also checks every packed image byte for byte. Other profiles accept `--layers`. Use `--no-layers` to keep just the inference checkpoint.
 
 ```bash
 python -m instantdrive train --data /datasets/waymo_processed --scene 066 --profile turbo960 -o outputs/066_turbo --verify
@@ -124,6 +124,14 @@ For a fast 640-pixel preview, use `--profile laptop --steps 8000`. On an 8 GB RT
 python -m instantdrive render outputs/066 --camera 0 1 2 3 4 --evaluate /datasets/waymo_processed --output outputs/066/eval
 python -m instantdrive render outputs/066 --camera 0 --offset 1.0 --width 960 --output outputs/066/shift
 ```
+
+To reproduce the detailed original-camera metrics, keep the offset at zero and include every requested camera.
+
+```bash
+python -m instantdrive render outputs/066 --width 960 --camera 0 1 2 3 4 --evaluate /datasets/waymo_processed --detailed-metrics --no-video -o outputs/066/metrics
+```
+
+This writes per-frame `frame_metrics.csv` and per-camera and pooled scores in `render.json`. Static, dynamic and human RGB PSNR pool squared errors by pixel count. Luminance SSIM uses valid 11 × 11 Gaussian windows. Empty regions have no score. Check `layers/actors.csv` for each instance ID, frame intervals and a suggested viewing camera before editing.
 
 `render` writes one MP4 per requested camera at 10 fps by default and records native image sizes in `render.json`. Video encoding pads an odd final row. Use `--images --no-video` for lossless PNG frames, `--frames 0 10 20` to select timestamps, or `--no-video --evaluate ROOT` for metrics only. `--offset` shifts the entire camera rig along the original forward camera's right axis in metres. `--evaluate` measures original-view RGB reconstruction with undistorted inputs. It rejects nonzero offsets. [Metric definitions and timing boundaries](docs/benchmarks.md).
 

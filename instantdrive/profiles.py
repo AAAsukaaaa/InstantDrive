@@ -86,7 +86,7 @@ PROFILES["fast960"] = dict(
     human_weight=14.8,
     scene_budget=True,
 )
-PROFILES["turbo960"] = dict(PROFILES["fast960"], support_radius=6)
+PROFILES["turbo960"] = dict(PROFILES["fast960"], support_radius=6, pack_rgb=True)
 
 # Static-dominated scenes can spend more of the same time budget on background detail.
 OPEN_BUDGET = {
@@ -145,19 +145,20 @@ OPTIMIZATION = {
 # Selected from track density and free memory, never from a scene ID.
 TURBO_BUDGET = {
     "open": {
+        "static_bounds": 1,
         "sh_period": 4,
         "sh_gain": 1.7,
-        "cutover": 2750,
-        "densify": 2250,
-        "compact_box": 0.738,
-        "prune_opacity": 0.08,
-        "capacity": 3470000,
-        "initial_capacity": 1600000,
-        "points": 906000,
-        "sky_size": 560,
+        "cutover": 2980,
+        "densify": 2290,
+        "compact_box": 0.752,
+        "prune_opacity": 0.062,
+        "capacity": 3690000,
+        "initial_capacity": 1730000,
+        "points": 948000,
+        "sky_size": 564,
         "sh_cycle_start": 2580,
-        "transmittance_stop": 0.00241,
-        "filter_variance": 0.216,
+        "transmittance_stop": 0.00222,
+        "filter_variance": 0.213,
         "tint_knots": 124,
         "tint_lr": 0.014,
         "rays": 348,
@@ -168,19 +169,21 @@ TURBO_BUDGET = {
         "side_every": 8,
         "actor_scale_limit": 0.35,
         "depth_weight": 0.0165,
+        "fit_box": 0.675,
+        "box_until": 0.713,
     },
     "busy": {
-        "points": 572000,
-        "capacity": 1870000,
-        "initial_capacity": 935000,
+        "points": 597000,
+        "capacity": 2030000,
+        "initial_capacity": 1015000,
         "voxel": 0.04,
-        "sh_period": 6,
-        "sh_gain": 1.78,
+        "sh_period": 5,
+        "sh_gain": 1.76,
         "sh_cycle_start": 1500,
-        "cutover": 1060,
-        "densify": 1510,
-        "prune_opacity": 0.194,
-        "compact_box": 0.666,
+        "cutover": 2410,
+        "densify": 1570,
+        "prune_opacity": 0.188,
+        "compact_box": 0.668,
         "dynamic": 4.8,
         "human_weight": 12,
         "object_lr": 0.00165,
@@ -199,12 +202,14 @@ TURBO_BUDGET = {
         "camera_lr": 0.000325,
         "affine_lr": 0.0036,
         "side_every": 13,
+        "fit_box": 0.61,
+        "box_until": 0.735,
     },
 }
 TURBO_OPT = {
     "open": {
         "dssim_every": 6,
-        "direct_from": 2800,
+        "direct_from": 3000,
         "direct_gain": 1.27,
         "feature_rest_lr": 0.00224,
         "feature_lr": 0.0109,
@@ -212,20 +217,20 @@ TURBO_OPT = {
         "lambda_dssim": 0.58,
         "position_lr_init": 0.000021,
         "opacity_lr": 0.057,
-        "direct_contrast": 0.4,
+        "direct_contrast": 0.427,
     },
     "busy": {
         "feature_lr": 0.0135,
         "feature_rest_lr": 0.00291,
         "opacity_lr": 0.073,
-        "lambda_dssim": 0.48,
-        "lambda_l2": 15.5,
+        "lambda_dssim": 0.527,
+        "lambda_l2": 15.4,
         "position_lr_init": 0.0000185,
         "dssim_every": 6,
-        "direct_from": 2220,
+        "direct_from": 2480,
         "direct_gain": 1.34,
         "sh_degree_iterations": [165, 360, 830],
-        "direct_contrast": 0.1,
+        "direct_contrast": 0.132,
     },
 }
 
@@ -235,55 +240,61 @@ SPEED_BUDGET = {
     "open": {
         "sh_period": 6,
         "sh_gain": 1.84,
-        "cutover": 2190,
-        "densify": 2200,
-        "compact_box": 0.66,
-        "prune_opacity": 0.099,
-        "capacity": 2880000,
-        "initial_capacity": 1390000,
-        "points": 834000,
-        "sky_size": 536,
-        "sh_cycle_start": 2230,
-        "transmittance_stop": 0.00331,
-        "filter_variance": 0.218,
+        "cutover": 2290,
+        "densify": 2250,
+        "compact_box": 0.68,
+        "prune_opacity": 0.091,
+        "capacity": 3160000,
+        "initial_capacity": 1460000,
+        "points": 866000,
+        "sky_size": 542,
+        "sh_cycle_start": 2340,
+        "transmittance_stop": 0.00312,
+        "filter_variance": 0.215,
         "rays": 270,
         "camera_lr": 0.00077,
         "affine_lr": 0.0056,
         "side_every": 9,
         "voxel": 0.04,
+        "fit_box": 0.581,
+        "box_until": 0.695,
     },
     "busy": {
-        "points": 532000,
-        "capacity": 1620000,
-        "initial_capacity": 810000,
+        "points": 542000,
+        "capacity": 1690000,
+        "initial_capacity": 845000,
         "voxel": 0.042,
         "sh_period": 8,
-        "sh_gain": 1.95,
+        "sh_gain": 1.91,
         "sh_cycle_start": 1430,
-        "cutover": 940,
-        "densify": 1430,
-        "prune_opacity": 0.226,
-        "rays": 181,
+        "cutover": 1050,
+        "densify": 1440,
+        "prune_opacity": 0.219,
+        "compact_box": 0.657,
+        "rays": 190,
         "transmittance_stop": 0.00338,
+        "filter_variance": 0.217,
         "actor_period": 4,
         "camera_lr": 0.00029,
         "affine_lr": 0.00315,
         "side_every": 11,
         "sky_size": 471,
+        "fit_box": 0.56,
+        "box_until": 0.75,
     },
 }
 SPEED_OPT = {
     "open": {
-        "dssim_every": 8,
-        "direct_from": 2210,
+        "dssim_every": 7,
+        "direct_from": 2340,
         "direct_gain": 1.236,
         "feature_rest_lr": 0.00214,
         "lambda_l2": 14.65,
-        "direct_contrast": 0.43,
+        "direct_contrast": 0.408,
     },
     "busy": {
         "lambda_dssim": 0.5,
-        "lambda_l2": 14.8,
+        "lambda_l2": 15.05,
         "dssim_every": 7,
         "direct_from": 1850,
         "direct_gain": 1.32,
@@ -292,6 +303,10 @@ SPEED_OPT = {
 }
 
 COMMON = {
+    "static_bounds": 0,
+    "pack_rgb": False,
+    "fit_box": 1.0,
+    "box_until": 0.75,
     "actor_scale_limit": 0.0,
     "sh_period": 1,
     "sh_cycle_start": 0,
@@ -340,7 +355,7 @@ def scene_budget(args, meta):
         return
     mode = "busy"
     turbo = getattr(args, "profile", None) == "turbo960"
-    open_threshold = 5500 if turbo else 5300
+    open_threshold = 5100 if turbo else 5300
     if actor_points < 32_000 and len(meta["tracks"]) <= 8 and args.free_mib >= open_threshold:
         mode = "open"
         vars(args).update(OPEN_BUDGET)
@@ -348,8 +363,17 @@ def scene_budget(args, meta):
         vars(args).update(TURBO_BUDGET[mode])
         if getattr(args, "speed_priority", False):
             vars(args).update(SPEED_BUDGET[mode])
-        # Keep even a fully visible track table under 18M RGB entries.
-        # Each entry uses three float4 values on the GPU including Adam.
+        # Keep the sparse-track loss and camera schedule even when the desktop
+        # has claimed more VRAM. Limit only the background allocation.
+        args.memory_limited = mode == "open" and args.free_mib < 5500
+        if args.memory_limited:
+            vars(args).update(
+                capacity=2_880_000, initial_capacity=1_390_000, points=834_000, prune_opacity=0.099
+            )
+            print("Lower static point budget to leave VRAM for the desktop.", flush=True)
+        if args.static_bounds and os.getenv("INSTANTDRIVE_VERIFY_BOUNDS") == "1":
+            args.static_bounds = 2
+        # At most 18M float4 colors and two uint2 optimizer records per slot.
         args.tint_knots = min(args.tint_knots, 18_000_000 // max(1, actor_points))
     args.budget_mode = mode
     available = args.capacity // 2 - actor_points

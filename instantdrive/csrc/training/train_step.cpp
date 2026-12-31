@@ -29,19 +29,22 @@ void TrainingState::train_step(size_t iteration)
   // those steps the optional direct path still supervises every channel.
   call.direct = {};
   const auto& targets = camera_batch.targets;
+  const int views = targets.size(), channels = 3;
+  const int height = camera_batch.draw.image_height, width = camera_batch.draw.image_width;
+  const uint8_t* target_data[kMaxBatchViews];
+  for (int view=0; view<views; ++view) {
+    const auto& entries = camera_batch.draw.packed_targets;
+    target_data[view] = view<int(entries.size()) && entries[view].decoded
+        ? entries[view].decoded : targets[view].data_ptr<uint8_t>();
+  }
   if (targets.size()==1 && !settings.collect_densification_stats && !camera_batch.freq_cameras &&
       iteration>=size_t(loss.direct_from) && iteration % loss.dssim_every != 0) {
-    call.direct = {targets[0].data_ptr<uint8_t>(), loss.lambda_l1*loss.direct_gain,
+    call.direct = {target_data[0], loss.lambda_l1*loss.direct_gain,
                    loss.lambda_l2*loss.direct_gain, loss.direct_contrast};
   }
   auto render_pkg = render(call, camera_batch);
   sh_degree->value = settings.sh_degree;
 
-  const int views = targets.size(), channels = 3;
-  const int height = targets[0].size(1), width = targets[0].size(2);
-  const uint8_t* target_data[kMaxBatchViews];
-  for (int view = 0; view < views; ++view)
-    target_data[view] = targets[view].data_ptr<uint8_t>();
   const int loss_record = call.direct.pixels ? -1 : execution.list.count;
   if (!call.direct.pixels) {
     recordLoss(execution.list.recs[loss_record], reinterpret_cast<const __half2*>(pixels.color_px2.data_ptr()),

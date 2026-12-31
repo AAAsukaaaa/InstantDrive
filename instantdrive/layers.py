@@ -15,6 +15,7 @@ from scipy.spatial.transform import Rotation
 from . import ply
 from .checkpoint import validate, write_json
 from .layer_motion import bake_dynamic
+from .track_index import write_index
 
 FORMAT = "instantdrive-layers-1"
 ENVIRONMENT = {"view", "center", "reference", "k", "affine", "sky", "inv_height"}
@@ -120,7 +121,11 @@ def load_model(path):
 def export_layers(model, output, frame=None):
     """Export a self-contained folder. The original checkpoint is never modified."""
     started = time.perf_counter()
-    state = load_model(model)
+    if isinstance(model, dict):
+        state = model
+        validate(state)
+    else:
+        state = load_model(model)
     tensors = state["tensors"]
     left, n = state["offsets"][-1], len(tensors["xyz"])
     if frame is None:
@@ -163,6 +168,8 @@ def export_layers(model, output, frame=None):
         }
         if "temporal_rgb" in tensors:
             manifest["tint_knots"] = len(tensors["temporal_rgb"])
+        manifest["actor_index"] = "actors.csv"
+        write_index(root / manifest["actor_index"], state, manifest["actors"], original)
         write_json(root / "layers.json", manifest)
         root.rename(output)
     report = {

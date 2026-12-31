@@ -6,6 +6,9 @@
 // Camera input and object transforms are row-major. The rasterizer's views are
 // column-major, with normalized principal offsets and a UID in the bottom row.
 struct Drive {
+    float4* groups;
+    int groupMode, boxUntil;
+    float fitBox;
     int shPeriod, shCycleStart, actorPeriod;
     int separateUntil, mixEvery;
     float actorLogMax;
@@ -13,7 +16,8 @@ struct Drive {
     int tintKnots,tintCount;
     const int4* tintLayout;
     float tintLR;
-    float4 *tint, *tintMean, *tintVariance;
+    float4* tint;
+    uint2 *tintMean, *tintVariance;
     float shGain, filterVariance, transmittanceStop, supportWeight;
     int rigid, frames, skySize, capacity, rayCount, steps, stride, maxPixels;
     float depthWeight, maskWeight, skyLR, affineLR, cameraLR, objectLR, dynamic, matteWeight;

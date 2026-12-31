@@ -23,7 +23,7 @@ from .seeds import prepared_seeds
 from .views import Views
 
 
-def train(args, start_wall):
+def train(args, start_wall, *, retained=None):
     out = args.output
     folder = args.cache
     torch.cuda.reset_peak_memory_stats()
@@ -111,6 +111,8 @@ def train(args, start_wall):
         first = step + 1
         if step in schedule.density_iterations:
             state.densify_and_prune(step)
+            if views.groups is not None:
+                views.groups.zero_()
             if args.profile in ("quality8", "fast960", "turbo960") and step in (400, 700, 1000, 1600, 1900):
                 torch.cuda.empty_cache()
             max_count = max(max_count, len(g.get_xyz))
@@ -142,6 +144,8 @@ def train(args, start_wall):
         raise RuntimeError(
             f"GPU commits, sampling log or finite check failed {counts[:8]} {counts[8:].sum()} / {views.counts.sum()}"
         )
+    if args.static_bounds == 2 and counts[5]:
+        raise RuntimeError(f"Static bounds rejected {counts[5]} visible Gaussians")
     count = counts[8:].reshape(-1, 5)
     report = {
         "profile": args.profile,
@@ -172,6 +176,9 @@ def train(args, start_wall):
         pixel_sampling=views.coverage,
         desktop_sync_interval=desktop_window if args.profile != "quality" else None,
         target_rgb_bytes=views.rgb_bytes,
+        raw_rgb_bytes=views.raw_rgb_bytes,
+        packed_frames=views.packed_frames,
+        checked_rgb_frames=views.checked_frames,
         target_mask_bytes=views.bits.numel(),
         target_ray_bytes=views.rays.numel() * 4,
         tracked_by_class=dict(Counter(t["kind"] for t in actors.tracks)),
@@ -179,6 +186,9 @@ def train(args, start_wall):
         actor_points=n,
         appearance_slots=len(views.temporal_rgb) if views.temporal_rgb is not None else 0,
         dense_appearance_slots=views.tint_knots * n,
+        appearance_optimizer_bytes=views.tint_optimizer_bytes,
+        static_bounds=args.static_bounds,
+        memory_limited=getattr(args, "memory_limited", False),
         peak_points=max_count,
         point_limit=args.capacity // 2,
         all_views=meta["images"],
@@ -195,13 +205,17 @@ def train(args, start_wall):
         updates_verified=int(counts[1]),
         direct_rgb_updates=int(counts[3]),
         spatial_loss_updates=int(counts[1] - counts[3]),
+        group_probes=int(counts[4]),
+        group_false=int(counts[5]),
         finite_faults=int(counts[2]),
         max_warp_m=float(actors.field[..., :3].abs().max()) if actors.warps else 0.0,
     )
     state.release_buffers()
     g.release_training_storage()
     del state
-    report["model_bytes"] = snapshot(out / "model.pt", meta, scene, views, actors, opt.compact_box_mult)
+    report["model_bytes"] = snapshot(
+        out / "model.pt", meta, scene, views, actors, opt.compact_box_mult, retained=retained
+    )
     report.update(export_sec=time.perf_counter() - end, wall_sec=time.perf_counter() - start_wall)
     write_json(out / "train.json", report)
     print(json.dumps(report, allow_nan=False), flush=True)

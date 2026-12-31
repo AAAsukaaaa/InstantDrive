@@ -217,7 +217,9 @@ class Resources(unittest.TestCase):
         for n, size, free, mode in [
             (1, 1500, 6000, "open"),
             (60, 2300, 6200, "busy"),
-            (1, 1500, 5350, "busy"),
+            (1, 1500, 5350, "open"),
+            (8, 3999, 5100, "open"),
+            (8, 4000, 5499, "busy"),
             (101, 3000, 6700, "busy"),
         ]:
             args = SimpleNamespace(
@@ -228,6 +230,10 @@ class Resources(unittest.TestCase):
             opt = optimizer(args)
             self.assertEqual(args.budget_mode, mode)
             self.assertEqual((args.width, args.steps, args.warmup), (960, 41400, 0))
+            self.assertEqual(args.static_bounds, int(mode == "open"))
+            self.assertEqual(args.memory_limited, mode == "open" and free < 5500)
+            if args.memory_limited:
+                self.assertLessEqual(args.capacity, 2_880_000)
             self.assertGreaterEqual(args.tint_knots, 2)
             self.assertLessEqual(args.tint_knots * n * size, 18_000_000)
             self.assertLessEqual(args.initial_capacity, args.capacity // 2)
@@ -320,6 +326,10 @@ class Resources(unittest.TestCase):
                 return args
 
             normal, fast = settings(False), settings(True)
+            for variant in (normal, fast):
+                self.assertTrue(variant.pack_rgb)
+                self.assertTrue(0.25 <= variant.fit_box < 1.0)
+                self.assertTrue(0.1 <= variant.box_until <= 0.95)
             opt = optimizer(fast)
             self.assertEqual(fast.budget_mode, expected)
             self.assertEqual((fast.width, fast.steps, fast.warmup), (960, 41400, 0))

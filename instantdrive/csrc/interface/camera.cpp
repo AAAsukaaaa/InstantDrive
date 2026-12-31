@@ -1,6 +1,11 @@
 // Modified by InstantDrive for lossless checkpoint loading.
 #include "scene.h"
 #include "image.h"
+#include "training/target_rgb.h"
+#include <ATen/ops/zeros.h>
+#include <c10/cuda/CUDAException.h>
+#include <c10/cuda/CUDAGuard.h>
+#include <c10/cuda/CUDAStream.h>
 #include <torch/csrc/utils/pybind.h>
 #include <pybind11/stl.h>
 #include <ATen/ops/empty.h>
@@ -14,6 +19,50 @@
 #include <unordered_map>
 
 namespace instantgs {
+
+namespace rgb {
+
+at::Tensor encodeStack(const at::Tensor& images) {
+    TORCH_CHECK(images.is_contiguous() && images.is_cuda() && images.scalar_type()==at::kByte &&
+                images.dim()==4 && images.size(0)>0 && images.size(0)<=65535 && images.size(1)==3,
+                "Expected a contiguous CUDA RGB byte stack [N,3,H,W]");
+    const int64_t pixels=images.size(2)*images.size(3);
+    if (pixels<=0 || pixels>kMaxPixels || (pixels & 31)) return images;
+    const c10::cuda::CUDAGuard guard(images.device());
+    const auto stream=c10::cuda::getCurrentCUDAStream();
+    const int frames=int(images.size(0));
+    const auto opts=images.options().dtype(at::kInt);
+    auto counts=at::zeros({frames},opts);
+    // Padding may be read by the last two-word extraction, so initialize it.
+    auto rows=at::zeros({frames,maxWords(int(pixels))},opts);
+    C10_CUDA_CHECK(pack(images.data_ptr<uint8_t>(), reinterpret_cast<uint32_t*>(rows.data_ptr<int>()),
+                        reinterpret_cast<uint32_t*>(counts.data_ptr<int>()),frames,int(pixels),stream));
+    const int words=minWords(int(pixels))+counts.max().item<int>();
+    TORCH_CHECK(words<=maxWords(int(pixels)), "RGB payload overflow");
+    if (4LL*words>=3*pixels) return images;
+    // A one-row slice is contiguous but would still retain worst-case storage.
+    return rows.slice(1,0,words).clone(at::MemoryFormat::Contiguous);
+}
+
+at::Tensor decodeStack(const at::Tensor& rows, int height, int width) {
+    const int64_t pixels=int64_t(height)*width;
+    TORCH_CHECK(rows.is_cuda() && rows.is_contiguous() && rows.dim()>=2 &&
+                rows.size(0)>0 && height>0 && width>0,"Invalid image stack");
+    if (rows.scalar_type()==at::kByte) {
+        TORCH_CHECK(rows.dim()==4 && rows.size(1)==3 && rows.size(2)==height &&
+                    rows.size(3)==width, "Invalid raw RGB dimensions");
+        return rows;
+    }
+    TORCH_CHECK(rows.dim()==2 && rows.scalar_type()==at::kInt && rows.size(0)<=65535 &&
+                pixels<=kMaxPixels && !(pixels&31) && rows.size(1)>=minWords(int(pixels)) &&
+                rows.size(1)<=maxWords(int(pixels)), "Invalid packed RGB dimensions");
+    const c10::cuda::CUDAGuard guard(rows.device());
+    auto out=at::empty({rows.size(0),3,height,width},rows.options().dtype(at::kByte));
+    Source src{reinterpret_cast<const uint32_t*>(rows.data_ptr<int>()),int(rows.size(1)),out.data_ptr<uint8_t>()};
+    C10_CUDA_CHECK(unpack(src,int(rows.size(0)),int(pixels),c10::cuda::getCurrentCUDAStream()));
+    return out;
+}
+}
 
 constexpr int kCameraViewValues = 4 * 4;
 constexpr int kCameraCenterValues = 3;
@@ -199,6 +248,8 @@ void bindScene(py::module_& raster)
 
 void bindCameraUpload(py::module_& camera_upload)
 {
+  camera_upload.def("pack_rgb", &rgb::encodeStack, py::call_guard<py::gil_scoped_release>());
+  camera_upload.def("unpack_rgb", &rgb::decodeStack, py::call_guard<py::gil_scoped_release>());
   camera_upload.def("upload_camera_transforms", &uploadCameraTransforms);
   camera_upload.def("upload_camera_images", &uploadCameraImages, py::call_guard<py::gil_scoped_release>());
   camera_upload.def("downscale_camera_images", &downscaleCameraImages);

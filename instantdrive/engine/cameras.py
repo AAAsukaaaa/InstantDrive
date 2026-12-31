@@ -6,9 +6,21 @@ from . import Camera as NativeCamera
 
 
 class Camera(NativeCamera):
-    def __init__(self, uid, image_name, transforms, tanfovx, tanfovy, image_stack, image, image_index):
+    def __init__(
+        self,
+        uid,
+        image_name,
+        transforms,
+        tanfovx,
+        tanfovy,
+        image_stack,
+        image,
+        image_index,
+        *,
+        resolution=None,
+    ):
         view, center, rotation = transforms
-        _, height, width = image.shape
+        height, width = resolution if resolution is not None else image.shape[1:]
         super().__init__(
             uid, height, width, view, center, rotation, tanfovx, tanfovy, image_stack, image_index, image
         )

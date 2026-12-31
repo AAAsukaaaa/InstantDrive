@@ -17,6 +17,12 @@ python -m instantdrive export-layers outputs\old_run -o outputs\old_layers --fra
 
 编辑器需要可用的 NVIDIA CUDA 环境、带 Tk 的 Python、Pillow 和图形桌面。可用 `python -m tkinter` 测试 Tk。无桌面服务器可直接使用 `export-layers`、`compose`、`render`。导出和合成在 CPU 上执行，渲染需要 CUDA。只打开可信文件。
 
+### 从清单中定位目标
+
+打开 `layers/actors.csv`，按 `kind` 筛选车辆、行人或骑行者。每行的 `id` 与编辑器一致。`frame_ranges` 用首末帧都包含的区间记录轨迹，多个区间之间有空格。例如 `10..28 35..46` 表示 29 至 34 帧没有轨迹。`enabled` 决定是否显示整个目标，隐藏后仍保留原始有效区间。
+
+`preview_frame` 和 `preview_camera` 给出目标中心投进画面、距离较近的观察点。实际画面可能有遮挡。中心未落在任何相机画幅时，两列留空。索引只供查询，编辑实例请改对应的 PLY 或轨迹，重新导出时会刷新清单。旧版分层文件夹可以直接继续使用。
+
 ## 在预览窗口里编辑
 
 1. 从下拉框或画面的 ID 标记选择目标。点“定位目标”跳到它的中心落在相机画幅内且距离较近的一帧。遮挡可能使它没有完整露出。切换“原始、合成、静态、动态、所选”可检查分层。左右键切帧，空格播放或暂停。
@@ -68,6 +74,7 @@ python -m instantdrive compose $L --changes motion.json -o outputs\motion
 
 | 文件 | 内容与用途 |
 | --- | --- |
+| `actors.csv` | 实例索引，包含对应的 PLY、轨迹、颜色和形变文件的相对路径。 |
 | `layers.json` | 图层清单，记录 ID、类别、开关、点数、所有相对路径和快照的帧号。`translation_m`、`yaw_deg`、`enabled` 分别控制轨迹平移、旋转和可见性。 |
 | `static.ply` | 世界坐标下的静态高斯。可用支持 3DGS 的工具裁切、删除、移动、修改颜色或增加点。 |
 | `actors/00052.ply` | 单个实例的局部高斯，用来编辑形状和外观。文件名是补零后的真实轨迹 ID。 |

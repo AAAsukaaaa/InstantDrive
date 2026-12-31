@@ -2,13 +2,14 @@
 
 from __future__ import annotations
 
+import csv
 from time import perf_counter
 
 import cv2
 import numpy as np
 
 from .checkpoint import Renderer, write_json
-from .waymo import mask_folder, read_pixels
+from .metrics import metrics, score
 
 
 def verify(path):
@@ -47,41 +48,11 @@ def new_maps(camera, size):
     )
 
 
-def score(root, name, size, maps, rgb):
-    jpg = read_pixels(root / "images" / (name + ".jpg"), cv2.IMREAD_COLOR)
-    label = read_pixels(mask_folder(root) / "all" / (name + ".png"), cv2.IMREAD_GRAYSCALE)
-
-    def remap(image):
-        small = cv2.resize(image, size, interpolation=cv2.INTER_AREA)
-        return cv2.remap(small, *maps, interpolation=cv2.INTER_LINEAR)
-
-    target = remap(jpg)[:, :, ::-1].astype(np.float32) / 255
-    dynamic = remap(label) > 0
-    square = (rgb - target) ** 2
-    return (
-        float(square.sum(dtype=np.float64)),
-        square.size,
-        float(square[dynamic].sum(dtype=np.float64)),
-        int(dynamic.sum() * 3),
-    )
-
-
-def metrics(totals):
-    s, n, d, m = totals
-
-    def psnr(error, count):
-        return round(float(-10 * np.log10(max(error / count, 1.0e-12))), 4) if count else None
-
-    return {
-        "psnr": psnr(s, n),
-        "dynamic_psnr": psnr(d, m),
-        "pixels": int(n // 3),
-        "dynamic_pixels": int(m // 3),
-    }
-
-
 def render(args):
     start = perf_counter()
+    detailed = getattr(args, "detailed_metrics", False)
+    if detailed and not args.evaluate:
+        raise ValueError("--detailed-metrics requires --evaluate")
     if args.evaluate and args.offset != 0:
         raise ValueError("No shifted-view ground truth. Evaluate only at --offset 0.")
     if args.fps <= 0 or not np.isfinite([args.fps, args.offset]).all():
@@ -101,7 +72,8 @@ def render(args):
         raise FileExistsError(f"Output folder is not empty: {out}")
     out.mkdir(parents=True, exist_ok=True)
     result = {"scene": model.info["scene"], "frames": frames, "offset_m": args.offset, "cameras": {}}
-    totals = np.zeros(4, dtype=np.float64)
+    totals = np.zeros(8 if detailed else 4, dtype=np.float64)
+    per_view = []
     for camera in dict.fromkeys(args.camera):
         w, h = size = model.shapes[camera]
         maps = new_maps(model.info["cameras"][camera], size) if root else None
@@ -119,7 +91,14 @@ def render(args):
                 if not np.isfinite(rgb).all():
                     raise FloatingPointError(f"Non-finite image {name}")
                 if root:
-                    stats += score(root, name, size, maps, rgb)
+                    current = score(root, name, size, maps, rgb, detailed=detailed)
+                    stats += current
+                    if detailed:
+                        per_view.append(
+                            {"scene": model.info["scene"], "frame": f, "camera": camera, **metrics(current)}
+                        )
+                if not (args.images or writer):
+                    continue
                 bgr = np.ascontiguousarray(np.rint(rgb[:, :, ::-1] * 255).astype(np.uint8))
                 if args.images:
                     ok, encoded = cv2.imencode(".png", bgr)
@@ -142,5 +121,10 @@ def render(args):
     if root:
         result["original_view"] = metrics(totals)
         print("Original-view reconstruction", result["original_view"])
+    if per_view:
+        with (out / "frame_metrics.csv").open("w", encoding="utf-8", newline="") as f:
+            csv_writer = csv.DictWriter(f, fieldnames=list(per_view[0]))
+            csv_writer.writeheader()
+            csv_writer.writerows(per_view)
     result["wall_sec"] = perf_counter() - start
     write_json(out / "render.json", result)

@@ -372,11 +372,36 @@ __device__ __forceinline__ float adam(float g,float& m,float& v,float lr,float c
 __device__ __forceinline__ float correction(float t) {
     return sqrtf(1.f-__powf(.99f,t))/(1.f-__powf(.9f,t));
 }
+// Only optimizer state is compact. Each component keeps its sign, all eight
+// exponent bits (squared gradients can be tiny) and twelve fraction bits.
+// Round to nearest, ties to even. For finite normal results the relative
+// error per store is at most 2^-13. RGB, its step count and math stay FP32.
+__device__ __forceinline__ uint32_t momentBits(float value) {
+    const uint32_t x = __float_as_uint(value);
+    const uint32_t b = (x + 1023u + ((x >> 11) & 1u)) & 0xfffff800u;
+    if (!isfinite(value) || (b & 0x7f800000u) == 0x7f800000u) {
+        badGradient();
+        return 0u;
+    }
+    return b;
+}
+__device__ __forceinline__ uint2 packMoments(float3 p) {
+    const uint32_t x = momentBits(p.x), y = momentBits(p.y), z = momentBits(p.z);
+    // Split the 21 live bits of blue into the low 11 and 10 bits of R and G.
+    return make_uint2(x | (z >> 21), y | ((z >> 11) & 1023u));
+}
+__device__ __forceinline__ float3 unpackMoments(uint2 u) {
+    return make_float3(__uint_as_float(u.x & 0xfffff800u),
+                       __uint_as_float(u.y & 0xfffff800u),
+                       __uint_as_float((u.x << 21) | ((u.y & 1023u) << 11)));
+}
+
 // Each thread owns an actor Gaussian, including both samples of a stereo
 // update. Merge overlapping temporal basis functions before stepping Adam.
 __device__ __forceinline__ void tintAdam(int loc,float3 g) {
     if(g.x==0.f && g.y==0.f && g.z==0.f) return;
-    float4 a=ds.tint[loc],m=ds.tintMean[loc],v=ds.tintVariance[loc];
+    float4 a=ds.tint[loc];
+    float3 m=unpackMoments(ds.tintMean[loc]), v=unpackMoments(ds.tintVariance[loc]);
     const float lr=ds.tintLR*decay(), corr=correction(++a.w);
     auto next=[&](float x,float grad,float& mean,float& variance) {
         float y=x*(1.f-.05f*lr)-adam(grad,mean,variance,lr,corr,2e-10f);
@@ -385,7 +410,9 @@ __device__ __forceinline__ void tintAdam(int loc,float3 g) {
     a.x=next(a.x,g.x,m.x,v.x);
     a.y=next(a.y,g.y,m.y,v.y);
     a.z=next(a.z,g.z,m.z,v.z);
-    ds.tint[loc]=a; ds.tintMean[loc]=m; ds.tintVariance[loc]=v;
+    ds.tint[loc]=a;
+    ds.tintMean[loc]=packMoments(m);
+    ds.tintVariance[loc]=packMoments(v);
 }
 __global__ void tintStep(Cameras cams,int P,const unsigned* visible,const unsigned* clamped,
                          const float* gradients) {

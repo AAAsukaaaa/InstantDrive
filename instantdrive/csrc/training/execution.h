@@ -6,6 +6,7 @@
 #include <vector>
 #include "common/batch.h"
 #include "common/formats.h"
+#include "training/target_rgb.h"
 #include "common/launch_graph.h"
 #include "training/optimizer.h"
 #include "training/densification/statistics_kernels.h"
@@ -48,6 +49,7 @@ struct TrainingDrawArgs
 	int degree = 0;
 	std::vector<at::Tensor> tile_caches;
 	at::Tensor color_buffer;
+	std::array<instantgs::rgb::Source, 2> packed_targets{};
 	bool freq_statistics = false;
 	bool abs_grad = false;
 };

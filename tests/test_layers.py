@@ -1,5 +1,6 @@
 """Round-trip and edit 3DGS scenes without a CUDA build or dataset."""
 
+import csv
 import json
 import tempfile
 import unittest
@@ -79,6 +80,28 @@ class Layers(unittest.TestCase):
         (self.root / "model.pt").unlink()
         self.manifest = self.layers / "layers.json"
         self.info = json.loads(self.manifest.read_text(encoding="utf8"))
+
+    def test_actor_index_is_optional_and_keeps_gaps(self):
+        from instantdrive.track_index import best_view, frame_ranges
+
+        path = self.layers / self.info["actor_index"]
+        with path.open(encoding="utf-8-sig", newline="") as stream:
+            entries = list(csv.DictReader(stream))
+        self.assertEqual([a["id"] for a in entries], ["12", "2"])
+        self.assertEqual(entries[0]["frame_ranges"], "0..1 3..3")
+        self.assertEqual(entries[1]["frame_ranges"], "1..3")
+        self.assertEqual(entries[1]["deformation"], "actors/00002.npz")
+        self.assertEqual(entries[0]["preview_camera"], "")
+        self.assertEqual(frame_ranges([False, False]), "")
+        state = self.original
+        for c in state["cameras"]:
+            c["K"] = [[90, 0, 256], [0, 90, 158], [0, 0, 1]]
+        poses = torch.eye(4).repeat(4, 1, 1)
+        poses[:, 2, 3] = torch.tensor([14.0, 8.0, 2.0, 10.0])
+        pick = best_view(state, poses, state["tensors"]["valid"][:, 0])
+        self.assertEqual(pick[0], 1)
+        path.unlink()
+        self.assertTrue(torch.equal(compose_layers(self.layers)["tensors"]["xyz"], state["tensors"]["xyz"]))
 
     def test_independent_roundtrip(self):
         out = compose_layers(self.manifest)

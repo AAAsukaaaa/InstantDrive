@@ -248,6 +248,30 @@ class GPUIntegration(unittest.TestCase):
             )
             self.assertTrue(json.loads((out / "verify.json").read_text())["passed"])
 
+    def test_lossless_cuda_targets(self):
+        import torch
+
+        from instantdrive.engine import camera_upload
+
+        gen = torch.Generator().manual_seed(4060)
+        for n, h, w in ((1, 13, 32), (2, 443, 960), (3, 640, 960)):
+            ramp = torch.arange(h * w).reshape(1, 1, h, w) // 4
+            base = torch.randint(256, (n, 3, 1, 1), generator=gen)
+            raw = (ramp + base).byte().cuda()
+            pack = camera_upload.pack_rgb(raw)
+            self.assertEqual(pack.dtype, torch.int32)
+            self.assertLess(pack.nbytes, raw.nbytes)
+            self.assertTrue(torch.equal(raw, camera_upload.unpack_rgb(pack, h, w)))
+            raw.zero_()
+            pack = camera_upload.pack_rgb(raw)
+            self.assertTrue(torch.equal(raw, camera_upload.unpack_rgb(pack, h, w)))
+        noisy = torch.randint(256, (2, 3, 17, 96), generator=gen, dtype=torch.uint8).cuda()
+        self.assertEqual(camera_upload.pack_rgb(noisy).data_ptr(), noisy.data_ptr())
+        odd = noisy[:, :, :, :63].contiguous()
+        self.assertEqual(camera_upload.pack_rgb(odd).data_ptr(), odd.data_ptr())
+        with self.assertRaises(RuntimeError):
+            camera_upload.unpack_rgb(pack, 1280, 1920)
+
     def test_turbo_layers(self):
         import torch
 
@@ -273,6 +297,7 @@ class GPUIntegration(unittest.TestCase):
                     "5200",
                     "--verify",
                 ],
+                env={**os.environ, "INSTANTDRIVE_VERIFY_BOUNDS": "1"},
                 check=True,
             )
             subprocess.run([*cli, "verify", str(out)], check=True)
@@ -282,6 +307,11 @@ class GPUIntegration(unittest.TestCase):
             self.assertTrue((scene / "dynamic.ply").is_file())
             stats = json.loads((out / "train.json").read_text())
             self.assertEqual(stats["updates_verified"], 5200)
+            self.assertEqual(stats["static_bounds"], 2)
+            self.assertEqual(stats["group_false"], 0)
+            self.assertEqual(stats["packed_frames"], 40)
+            self.assertEqual(stats["checked_rgb_frames"], stats["packed_frames"])
+            self.assertLess(stats["target_rgb_bytes"], stats["raw_rgb_bytes"])
             self.assertGreater(stats["direct_rgb_updates"], 0)
             self.assertEqual(stats["direct_rgb_updates"] + stats["spatial_loss_updates"], 5200)
             self.assertEqual(stats["distinct_views"], 40)
@@ -293,6 +323,8 @@ class GPUIntegration(unittest.TestCase):
             for key, v in model["tensors"].items():
                 self.assertTrue(torch.equal(v, restored["tensors"][key]), key)
             if "temporal_rgb" in model["tensors"]:
+                self.assertEqual(stats["appearance_optimizer_bytes"], 16 * stats["appearance_slots"])
+                self.assertEqual(model["tensors"]["temporal_rgb"].dtype, torch.float32)
                 self.assertGreater(model["tensors"]["temporal_rgb"].abs().sum().item(), 0.0)
             # Check the exact buffer used by the desktop editor, without Tk.
             from instantdrive.actor_brush import actor_range
@@ -397,6 +429,7 @@ class GPUIntegration(unittest.TestCase):
                     "--no-video",
                     "--evaluate",
                     str(root),
+                    "--detailed-metrics",
                 ],
                 check=True,
             )
@@ -408,6 +441,10 @@ class GPUIntegration(unittest.TestCase):
             self.assertEqual(report["tracked_by_class"], {"Vehicle": 1, "Pedestrian": 1, "Cyclist": 1})
             self.assertTrue(json.loads((out / "verify.json").read_text())["passed"])
             self.assertEqual(len(list((out / "render").glob("*.png"))), 2)
+            scores = json.loads((out / "render" / "render.json").read_text())["original_view"]
+            self.assertGreater(scores["static_psnr"], 0)
+            self.assertIsNotNone(scores["ssim_y"])
+            self.assertEqual(len((out / "render" / "frame_metrics.csv").read_text().splitlines()), 3)
 
 
 if __name__ == "__main__":

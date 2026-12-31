@@ -77,8 +77,8 @@ python -m instantdrive render outputs\066 --camera 0 1 2 3 4 --evaluate $Data --
 | 配置 | 训练宽度 | 更新次数 | 静态初始点上限 | 总高斯上限 |
 | --- | ---: | ---: | ---: | ---: |
 | `quality` | 960 | 41,400 | 900,000 | 3,600,000 |
-| `turbo960` | 960 | 41,400 | 572,000 或 906,000 | 935,000 或 1,735,000 |
-| `turbo960 --speed-priority` | 960 | 41,400 | 532,000 或 834,000 | 810,000 或 1,440,000 |
+| `turbo960` | 960 | 41,400 | 597,000 或 948,000 | 1,015,000 或 1,845,000 |
+| `turbo960 --speed-priority` | 960 | 41,400 | 542,000 或 866,000 | 845,000 或 1,580,000 |
 | `fast960` | 960 | 41,400 | 596,000 或 840,000 | 880,000 或 1,390,000 |
 | `quality8` | 960 | 41,400 | 900,000 | 2,000,000 |
 | `laptop` | 640 | 16,000 | 300,000 | 1,050,000 |
@@ -89,6 +89,8 @@ python -m instantdrive render outputs\066 --camera 0 1 2 3 4 --evaluate $Data --
 ### 可编辑的 960 像素重建
 
 `turbo960` 默认优先保留画质。如果更在意等待时间，在 `train` 命令增加 `--speed-priority`。速度档减少静态初始点、收紧投影范围，并降低高阶球谐和部分结构损失的更新频率。两档保持完整五路原生像素、41,400 步、相同运动目标上限和分层导出。背景细节和结构相似度可能下降。
+
+两档在上传时对 RGB 目标做无损压缩，只在显卡上展开当前一批图像。加 `--verify` 会把每张压缩图像与上传原值逐字节比较。模型保存后，独立运行 `verify` 可以检查重新加载前后的 15 张渲染图。启用 `--input-cache` 只复用准备好的输入，训练仍从种子点开始。
 
 在 8 GB 显卡上需要重建和编辑时，选用 `turbo960`。它默认保存可重新组合的高斯层。已有模型也能直接导出分层。桌面编辑器使用 Pillow、Python 的 Tk 组件和 NVIDIA GPU。没有图形桌面时可以用命令行合成和导出。
 
@@ -103,7 +105,7 @@ python -m instantdrive edit "$Run\layers" --actor 52 --camera 0 --frame 0
 - 在“合成”视图左击目标编号，调整位置、朝向、可见性，或设置关键帧。右键可以移动、改色或隐藏静态区域。在“所选”视图中右键可单独编辑目标上的高斯。Ctrl+S 保存独立副本。
 - `layers/static.ply` 是静态背景。`layers/actors/` 按真实 ID 保存局部高斯、轨迹和时变参数。`layers/dynamic.ply` 是单帧动态快照。保留 `layers.json` 和 `environment.pt` 用于重新合成与渲染。参见[分层编辑指南](docs/editing.zh-CN.md)。
 - 其他档位用 `--layers` 启用分层。只需检查点时用 `--no-layers`。`wall_with_layers_sec` 记录从命令初始化到分层写完的时间。使用 `--verify` 时也包含参考图生成，独立校验和视频导出另计。
-- `turbo960` 启动至少需要 5,100 MiB 可用显存。可用显存达到 5,500 MiB、轨迹不超过 8 条且目标高斯少于 32,000 时使用较大的背景预算。所有 41,400 次更新保持原生 960 像素训练宽度，训练步数不按时间截断。它调整了高阶球谐和结构损失的更新频率，局部质量与 `quality8` 或服务器配置可能有差异。
+- `turbo960` 启动至少需要 5,100 MiB 可用显存。轨迹不超过 8 条且目标高斯少于 32,000 时采用静态场景的训练安排。此时若可用显存低于 5,500 MiB，会调低背景点数预算。所有 41,400 次更新保持原生 960 像素训练宽度，训练步数不按时间截断。它调整了高阶球谐和结构损失的更新频率，局部质量与 `quality8` 或服务器配置可能有差异。
 - 对压缩的激光雷达文件，可额外安装 `python -m pip install --no-build-isolation -e ".[gzip]"` 加速解压，未安装时使用 Python 的 gzip。
 
 ### 其他 960 像素配置
@@ -141,6 +143,14 @@ python -m instantdrive render outputs\066_960 --camera 0 1 2 3 4 --evaluate $Dat
 python -m instantdrive render outputs\066 --camera 0 --frames 0 99 198 --images --no-video --output outputs\066\frames
 python -m instantdrive render outputs\066 --camera 0 --width 960 --offset 1 --output outputs\066\right
 ```
+
+要逐帧比较画质，先给 `--evaluate` 指定预处理后的数据根目录。以下命令把每张图的结果保存为 `frame_metrics.csv`，按相机和整个场景汇总到 `render.json`。
+
+```powershell
+python -m instantdrive render $Run --width 960 --camera 0 1 2 3 4 --evaluate $Data --detailed-metrics --no-video -o outputs\eval066
+```
+
+PSNR 在整图、静态背景、标注的动态区域和行人区域分别累计 RGB 误差后换算。亮度 SSIM 使用有效的 11×11 窗口。没有对应标注时相应区域的指标留空。编辑前可在 `layers/actors.csv` 中查找目标 ID、帧区间与建议相机，操作方法见[分层编辑说明](docs/editing.zh-CN.md)。
 
 `--offset` 以米为单位沿前相机右轴横移整个相机组，正值向右。原视角 PSNR 不能验证横移视角质量，因此启用横移时禁止同时传入 `--evaluate`。只想测指标时使用 `--evaluate 数据根目录 --no-video`。
 

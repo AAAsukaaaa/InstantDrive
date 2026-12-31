@@ -77,7 +77,7 @@ struct RasterBuffers : ForwardScratch {
   void reserve(const std::vector<CameraDraw>& draws, int64_t gaussian_count, bool freq_statistics);
   const TrainingPixels& pixels(const DrawShape& shape);
 
-  at::Tensor projected_grads, cov_buffer, color, gradient;
+  at::Tensor projected_grads, cov_buffer, color, gradient, decoded_rgb;
   std::map<DrawShape, TrainingPixels> views;
 };
 

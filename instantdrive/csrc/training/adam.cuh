@@ -515,6 +515,7 @@ __device__ __forceinline__ void mainAdamStepWarpGaussians(const AdamStep& step, 
 	}
 	std::make_unsigned_t<STORAGE::AdamElementWord> old_word[COMPONENTS];
 	float moment1[COMPONENTS];
+    bool crossed = false;
 	float root[COMPONENTS];
 	#pragma unroll
 	for (int round = 0; round < COMPONENTS; ++round)
@@ -531,10 +532,17 @@ __device__ __forceinline__ void mainAdamStepWarpGaussians(const AdamStep& step, 
 			const long long index = (long long)warp_first_gaussian * COMPONENTS + linear;
 			const float next = adamStepParam<SCALE_DAR>(param, index, state[round], step_size, step,
 				opacity_entropy, moment1[round], root[round]);
+            if constexpr (COMPONENTS == 3) {
+                const float delta = next - state[round].param;
+                crossed |= !(SCALE_DAR ? delta <= .036f : fabsf(delta) <= .004f);
+            }
 			if (tail_residual != nullptr)
 				updateEma(tail_residual + index, next - state[round].param, step.ema_weight);
 		}
 	}
+    if constexpr (COMPONENTS==3)
+        if (ds.groupMode && __any_sync(kFullMask,crossed) && lane==0 && warp_first_gaussian<ds.capacity)
+            ds.groups[2*(warp_first_gaussian>>5)+1].y=0.f;
 	adamQuantizeAndStore<COMPONENTS>(moments, exponents, warp_first_gaussian, record, live, old_word, moment1, root,
 		stream, step.adam_step);
 }

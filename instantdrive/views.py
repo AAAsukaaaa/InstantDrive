@@ -11,6 +11,40 @@ from .engine.cameras import Camera, CameraSet
 from .targets import Targets, capacity
 
 
+def _rgb_stacks(images, scales, packed, verify):
+    """Bound upload temporaries and keep only the storage used by each camera."""
+    n, h, w, _ = images.shape
+    if packed and len(scales) == 1:
+        for start in range(0, n, 12):
+            raw = torch.from_numpy(images[start : start + 12]).cuda().permute(0, 3, 1, 2).contiguous()
+            stack = camera_upload.pack_rgb(raw)
+            if verify and not torch.equal(raw, camera_upload.unpack_rgb(stack, h, w)):
+                raise RuntimeError("Lossless RGB round trip failed")
+            yield 0, (h, w), start, stack
+            del raw, stack
+        return
+
+    rgb = torch.empty((n, 3, h, w), device="cuda", dtype=torch.uint8)
+    # Bounded staging also avoids large temporary tensors on WDDM.
+    for start in range(0, n, 12):
+        stop = min(start + 12, n)
+        part = torch.from_numpy(images[start:stop]).cuda()
+        rgb[start:stop].copy_(part.permute(0, 3, 1, 2))
+        del part
+    for li, scale in enumerate(scales):
+        hh, ww = round(h / scale), round(w / scale)
+        samples = rgb
+        if li:
+            samples = torch.empty((n, 3, hh, ww), device="cuda", dtype=torch.uint8)
+            for start in range(0, n, 8):
+                x = rgb[start : start + 8]
+                samples[start : start + 8].copy_(
+                    F.interpolate(x.float(), (hh, ww), mode="area").round().byte()
+                )
+            del x
+        yield li, (hh, ww), 0, samples
+
+
 class Views(CameraSet):
     def __init__(self, args, meta, schedule, actors, cameras, targets=None):
         n = meta["frames"]
@@ -52,33 +86,24 @@ class Views(CameraSet):
         self.dynamic = np.flatnonzero(targets.index[:, 2]).tolist()
         del targets
         self.rgb_bytes = 0
+        self.raw_rgb_bytes = 0
+        self.packed_frames = 0
+        self.checked_frames = 0
         for j, c in enumerate(cams):
             h, w, K = c["height"], c["width"], c["K"]
             source = cameras[j]
             Kinfo[j::5, :6] = torch.tensor(
                 [1.0 / K[0][0], 1.0 / K[1][1], K[0][2], K[1][2], w, h], device="cuda"
             )
-            rgb = torch.empty((n, 3, h, w), device="cuda", dtype=torch.uint8)
-            # Bounded staging also avoids large temporary tensors on WDDM.
-            for start in range(0, n, 12):
-                stop = min(start + 12, n)
-                part = torch.from_numpy(source.rgb[start:stop]).cuda()
-                rgb[start:stop].copy_(part.permute(0, 3, 1, 2))
-                del part
-            for li, scale in enumerate(scales):
-                hh, ww = round(h / scale), round(w / scale)
-                samples = rgb
-                if li:
-                    samples = torch.empty((n, 3, hh, ww), device="cuda", dtype=torch.uint8)
-                    for start in range(0, n, 8):
-                        x = rgb[start : start + 8]
-                        samples[start : start + 8].copy_(
-                            F.interpolate(x.float(), (hh, ww), mode="area").round().byte()
-                        )
-                    del x
-                self.rgb_bytes += samples.numel()
-                for i in range(n):
-                    uid = i * 5 + j
+            for li, shape, offset, samples in _rgb_stacks(source.rgb, scales, args.pack_rgb, args.verify):
+                self.rgb_bytes += samples.nbytes
+                self.raw_rgb_bytes += len(samples) * 3 * shape[0] * shape[1]
+                if samples.dtype == torch.int32:
+                    self.packed_frames += len(samples)
+                    if args.verify:
+                        self.checked_frames += len(samples)
+                for i in range(len(samples)):
+                    uid = (offset + i) * 5 + j
                     view, pos, _ = transforms[uid]
                     self.resolution_cameras[li][uid] = Camera(
                         uid,
@@ -89,8 +114,9 @@ class Views(CameraSet):
                         samples,
                         samples[i],
                         i,
+                        resolution=shape,
                     )
-            del samples, rgb, source
+            del samples, source
             cameras[j] = None
         print(
             f"Target storage MiB: RGB {self.rgb_bytes / 2**20:.1f}, masks {self.bits.numel() / 2**20:.1f}, depth and matte {self.rays.numel() * 4 / 2**20:.1f}",
@@ -153,6 +179,7 @@ class Views(CameraSet):
         ]
         self.drive.extend(actors.tensors)
         self.temporal_rgb = None
+        self.tint_optimizer_bytes = 0
         self.tint_knots = args.tint_knots
         if self.tint_knots:
             from .appearance import intervals
@@ -160,13 +187,13 @@ class Views(CameraSet):
             self.tint_layout, total = intervals(actors.valid.cpu().numpy(), actors.offsets, self.tint_knots)
             self.drive.append(torch.from_numpy(self.tint_layout).cuda())
             self.temporal_rgb = torch.zeros((total, 4), device="cuda")
-            self.drive.extend(
-                (
-                    self.temporal_rgb,
-                    torch.zeros_like(self.temporal_rgb),
-                    torch.zeros_like(self.temporal_rgb),
-                )
-            )
+            moments = [torch.zeros((total, 2), device="cuda", dtype=torch.int32) for _ in range(2)]
+            self.tint_optimizer_bytes = sum(m.nbytes for m in moments)
+            self.drive.extend((self.temporal_rgb, *moments))
+        self.groups = None
+        if args.static_bounds:
+            self.groups = torch.zeros(((cap + 31) // 32, 8), device="cuda")
+            self.drive.append(self.groups)
         self.filter_variance = args.filter_variance
         self.transmittance_stop = args.transmittance_stop
         backend.bind_actors(
@@ -186,6 +213,7 @@ class Views(CameraSet):
                 args.actor_period,
                 args.separate_until,
                 args.mix_every,
+                args.static_bounds,
             ],
             [
                 args.depth_weight,
@@ -205,6 +233,8 @@ class Views(CameraSet):
                 args.support_weight,
                 args.tint_lr,
                 float(np.log(args.actor_scale_limit)) if args.actor_scale_limit else 0.0,
+                args.fit_box,
+                args.box_until,
             ],
             self.drive,
         )

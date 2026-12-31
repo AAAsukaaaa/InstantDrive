@@ -1,4 +1,5 @@
 #include "training/densification/structure_tensor.h"
+#include "training/target_rgb.h"
 #include "training/densification/structure_kernels.h"
 #include <ATen/core/grad_mode.h>
 #include <ATen/ops/tensor.h>
@@ -212,6 +213,7 @@ StructureCameraGroups groupStructureCameras(const std::vector<CameraDraw>& draws
 		for (size_t camera : draw.cameras)
 		{
 			const auto& [image_stack, image_index] = cameras.at(camera).image_stack_index;
+			TORCH_CHECK(image_index >= 0 && image_index < image_stack.size(0), "Invalid RGB frame index");
 			auto [index, fresh] = indices.try_emplace(image_stack.unsafeGetTensorImpl(), image_stacks.size());
 			if (fresh)
 				image_stacks.emplace_back(image_stack, std::map<int64_t, size_t>());
@@ -228,7 +230,8 @@ StructureCameraGroups groupStructureCameras(const std::vector<CameraDraw>& draws
 			order.push_back(image_index);
 			selected.push_back(camera);
 		}
-		auto output = at::empty({static_cast<int64_t>(order.size()), image_stack.size(2), image_stack.size(3)},
+		const auto& first = cameras.at(selected.front());
+		auto output = at::empty({static_cast<int64_t>(order.size()), first.image_height, first.image_width},
 			image_stack.options().dtype(at::kHalf));
 		groups.image_stacks.push_back({image_stack, std::move(order), std::move(selected), std::move(output)});
 	}
@@ -241,8 +244,9 @@ StructureTensorCache computeStructureTensors(const StructureCameraGroups& groups
 	BlurWeights weights;
 	std::map<std::pair<int64_t, int64_t>, StructureBlurPlan> plans;
 	StructureTensorCache cache;
-	for (const auto& [images, image_indices, cameras, output] : groups.image_stacks)
+	for (const auto& [stack, image_indices, cameras, output] : groups.image_stacks)
 	{
+		const auto images = rgb::decodeStack(stack, int(output.size(1)), int(output.size(2)));
 		const auto shape = std::make_pair(images.size(2), images.size(3));
 		auto [entry, inserted] = plans.try_emplace(shape);
 		if (inserted)

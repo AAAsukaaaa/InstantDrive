@@ -22,6 +22,7 @@ from .layers import (
     set_visibility,
 )
 from .static_edits import EDIT_FIELDS, brush, operation, pick_static
+from .track_index import best_view
 
 
 @dataclass(frozen=True)
@@ -178,27 +179,7 @@ class LiveScene:
     def best_view(self, track_id):
         """Choose a close view with the centre inside the camera frustum."""
         j = self.ids.index(track_id)
-        points = self.poses[:, j, :3, 3].numpy()
-        timeline = self.timeline[:, j].numpy()
-        best = None
-        for c, (width, height) in enumerate(self.renderer.shapes):
-            view = self.model["tensors"]["view"][c::5].numpy()
-            xyz = np.einsum("ni,nij->nj", points, view[:, :3, :3]) + view[:, 3, :3]
-            K = np.asarray(self.model["cameras"][c]["K"])
-            uvz = xyz @ K.T
-            z = uvz[:, 2]
-            uv = uvz[:, :2] / np.maximum(z[:, None], 0.01) / np.asarray([width, height])
-            margin = np.minimum(uv, 1.0 - uv).min(axis=1)
-            inside = timeline & (z > 0.2) & (margin >= 0)
-            if inside.any():
-                score = np.where(
-                    inside, K[0, 0] * (0.18 + np.clip(margin, 0, 0.2)) / np.maximum(z, 0.2), -1
-                )
-                f = int(np.argmax(score))
-                candidate = (score[f], f, c)
-                if best is None or candidate > best:
-                    best = candidate
-        return best[1:] if best is not None else None
+        return best_view(self.model, self.poses[:, j], self.timeline[:, j])
 
     def save(self, parent, frame):
         out = Path(parent) / datetime.now().strftime("edit_%Y%m%d_%H%M%S_%f")

@@ -196,6 +196,72 @@ struct PreprocessArgs
 
 constexpr int kPreprocessThreads = 64;
 
+// A complete warp of Morton-adjacent static centers shares one broad-phase
+// test. Actor space changes with time, so mixed warps take the scalar path.
+// One record lasts at most 16 updates. The Adam kernels invalidate a record
+// as soon as an axis leaves its per-step guard. Structural events flush all.
+__device__ __forceinline__ bool outsideStaticGroup(const PreprocessArgs& a, int idx)
+{
+    const int first = idx & ~31;
+    if (first < ds.rigid || first+31 >= a.P || a.P > ds.capacity || ds.counter[1] < 2350)
+        return false;
+    const int lane = int(threadIdx.x & 31);
+    float4* entry = ds.groups + 2*(first >> 5);
+    const float epoch = float(1 + (ds.counter[1] >> 4));
+    float4 anchor = entry[0], limits = entry[1];
+    if (limits.y != epoch || limits.z != float(a.P)) {
+        const float3 p = reinterpret_cast<const float3*>(a.orig_points)[idx];
+        const vec3 s = a.scales[idx];
+        const float x0 = __shfl_sync(kFullMask,p.x,0);
+        const float y0 = __shfl_sync(kFullMask,p.y,0);
+        const float z0 = __shfl_sync(kFullMask,p.z,0);
+        const float x = p.x-x0, y = p.y-y0, z = p.z-z0;
+        const float r2 = x*x+y*y+z*z;
+        const float sigma = expApprox(fmaxf(s.x, fmaxf(s.y, s.z)));
+        const float peak = __uint_as_float(__reduce_max_sync(kFullMask,__float_as_uint(sigma)));
+        const float radius = sqrtApprox(__uint_as_float(__reduce_max_sync(kFullMask,__float_as_uint(r2))));
+        // 16 * sqrt(3) * .004 < .111 m. exp(16 * .036) < 1.78.
+        anchor = make_float4(x0,y0,z0, 1.02f*radius+.14f);
+        limits = make_float4(peak*1.80f,epoch,float(a.P),0.f);
+        if (lane == 0) {
+            entry[0] = anchor;
+            entry[1] = limits;
+        }
+    }
+    // The camera updates are rigid. Allow for drift, and punt to the exact
+    // point test on unusual matrices, huge scenes or near-plane crossings.
+    const float* v = a.viewmatrix;
+    const float3 p = {anchor.x,anchor.y,anchor.z};
+    const float r = anchor.w;
+    if (!(fabsf(p.x)+fabsf(p.y)+fabsf(p.z)<5000.f && r<1000.f && limits.x>=0.f))
+        return false;
+    if (!(v[2]*v[2]+v[6]*v[6]+v[10]*v[10]<1.02f)) return false;
+    const float d = transformPoint4x3Z(p,v), farZ = d+r, nearZ = d-r;
+    if (farZ < 0.05f) return true;
+    if (!(nearZ > 1.f && a.compact_box_mult > 0.f && a.compact_box_mult <= 1.f)) return false;
+    if (!(v[0]*v[0]+v[4]*v[4]+v[8]*v[8]<1.02f &&
+          v[1]*v[1]+v[5]*v[5]+v[9]*v[9]<1.02f)) return false;
+    const auto& k = a.intrinsics[0];
+    const float invZ = rcpApprox(nearZ);
+    // Bound the projected standard deviation for every clamped direction.
+    // Keep the same variance / extreme-center fallback as offTileGridForAnyRotation.
+    const float f = fmaxf(k.focal_x,k.focal_y);
+    const float dev = 1.03f*(1.f+fmaxf(k.limx,k.limy))*f*invZ*limits.x;
+    if (!(dev < 97.f && f<4096.f)) return false;
+    const float2 xy = transformPoint4x3XY(p,v);
+    const float2 c = a.image_centre;
+    const float cx = c.x + v[3]*(2*c.x+1), cy = c.y + v[7]*(2*c.y+1);
+    if (!((fmaxf(fabsf(xy.x),fabsf(xy.y))+r)*f*invZ < 1.6e7f &&
+          fabsf(cx)+fabsf(cy)<8192.f)) return false;
+    // 7 > 2*sqrt(11.1), sqrt(filterVariance) <= sqrt(2).
+    const float extra = 7.f*dev + 29.f;
+    const float sx = fmaxf(cx,a.off_grid.grid_max.x-cx) + extra;
+    const float sy = fmaxf(cy,a.off_grid.grid_max.y-cy) + extra;
+    return (fabsf(xy.x)-r)*k.focal_x > sx*farZ ||
+           (fabsf(xy.y)-r)*k.focal_y > sy*farZ;
+}
+
+
 // On selected training passes, the interior of a measured, occupied
 // silhouette must be explained by its actor. Never apply at inference.
 __device__ __forceinline__ bool foregroundInterior(int uid,float2 center,float2 p) {
@@ -241,6 +307,16 @@ __device__ __forceinline__ uint32_t reserveBlockPairs(const uint32_t count, unsi
 	return count ? base + inclusive - count : 0u;
 }
 
+// Restrict only background support during the middle single-view phase.
+// Keep all pixels, every tracked object and final rendering at full support.
+// Counting, writing and the large-splat walk must use the same multiplier.
+__device__ __forceinline__ float trainingFootprint(float box, unsigned int idx, bool fitting) {
+    if (!fitting || ds.fitBox >= 1.f || idx < (unsigned int)ds.rigid) return box;
+    const int step=ds.counter[1];
+    if (step < 3000 || step >= ds.boxUntil) return box;
+    return box * ds.fitBox;
+}
+
 template <bool CAMERA_BATCH>
 __device__ __forceinline__ void emitPackedPairs(const PreprocessArgs& a, const PairRequest& r,
 	const Mean2DConicOpacity mean2D_conic_opacity, const uint32_t splat, const uint32_t off, const uint32_t cam)
@@ -266,7 +342,8 @@ __device__ __forceinline__ void emitPackedPairs(const PreprocessArgs& a, const P
 	}
 
 	const uint32_t tile_base = CAMERA_BATCH ? cam * (uint32_t)(a.grid.x * a.grid.y) : 0u;
-	writePairKeys(mean2D_conic_opacity.xy, negatedConicOpacity(mean2D_conic_opacity), a.grid, a.compact_box_mult,
+	writePairKeys(mean2D_conic_opacity.xy, negatedConicOpacity(mean2D_conic_opacity), a.grid,
+        trainingFootprint(a.compact_box_mult, splat, !CAMERA_BATCH && a.visibility_filter_bits),
 		a.last_pixel, PairKeyEmit{a.point_list_keys_ids_unsorted, off, splat, tile_base, tiles_count, r.depth,
 			a.depth_scale, a.packed_begin_bit, packed_end_bit});
 }
@@ -341,7 +418,9 @@ __device__ __forceinline__ bool preprocessGaussian(const PreprocessArgs& a, cons
 	const __half opacity_h = __float2half_rn(sigmoidApprox(opacity_raw));
 	const Mean2DConicOpacity mean2D_conic_opacity = packConicOpacity(point_image, conic, opacity_h);
 	const float4 con_o = negatedConicOpacity(mean2D_conic_opacity);
-	const auto geometry = prepareTileWalk(mean2D_conic_opacity.xy, con_o, a.grid, a.compact_box_mult, a.last_pixel);
+	const auto geometry = prepareTileWalk(mean2D_conic_opacity.xy, con_o, a.grid,
+        trainingFootprint(a.compact_box_mult, (uint32_t)idx, EMIT && !CAMERA_BATCH && a.visibility_filter_bits),
+        a.last_pixel);
 	if (!geometry.valid)
 		return false;
 	const bool uncounted = EMIT && geometry.rect_hi.x - geometry.rect_lo.x > FORWARD::kMaxCountedSlices;
@@ -395,7 +474,21 @@ __global__ void __launch_bounds__(kPreprocessThreads) preprocessCUDA(const __gri
 		: (GaussianIndex)cg::this_grid().thread_rank();
 	uint32_t clamp_bits = 0u;
 	PairRequest pairs;
+    bool check = false;
+    if constexpr (EMIT && !CAMERA_BATCH)
+        if (ds.groupMode && a.visibility_filter_bits != nullptr && outsideStaticGroup(a, int(idx))) {
+            if (ds.groupMode == 1) {
+                if (!(threadIdx.x & 31)) a.visibility_filter_bits[idx>>5] = 0;
+                return;
+            }
+            check = true;
+        }
 	const bool visible = preprocessGaussian<EMIT, CAMERA_BATCH>(a, (int)cam, idx, clamp_bits, pairs);
+    if constexpr (EMIT && !CAMERA_BATCH)
+        if (check) {
+            if (!(threadIdx.x & 31)) atomicAdd(ds.counter+4,1);
+            if (visible) atomicAdd(ds.counter+5,1);
+        }
 	if (a.visibility_filter_bits != nullptr)
 	{
 		if constexpr (!CAMERA_BATCH)
@@ -537,7 +630,7 @@ __global__ void __launch_bounds__(kLargeSplatThreads) walkLargeSplatsCUDA(uint4*
 	unsigned int* __restrict__ emit_counter, const unsigned int emit_cap, const unsigned int counted_large_cap,
 	const unsigned int uncounted_large_cap, const Mean2DConicOpacity* __restrict__ means2D_conic_opacity,
 	const float compact_box_mult, const dim3 grid, const float2 last_pixel, const Divisor P, const int packed_begin_bit,
-	uint64_t* __restrict__ point_list_keys_ids_unsorted)
+    const bool fitting, uint64_t* __restrict__ point_list_keys_ids_unsorted)
 {
 	__shared__ LargeSplatWalkShared sh;
 	const unsigned int counted = min(emit_counter[FORWARD::kEmitCountedLarge], counted_large_cap);
@@ -560,7 +653,7 @@ __global__ void __launch_bounds__(kLargeSplatThreads) walkLargeSplatsCUDA(uint4*
 		const float2 p = mean2D_conic_opacity.xy;
 		const float4 c = negatedConicOpacity(mean2D_conic_opacity);
 		const uint32_t written = walkTilesBlock(sh,
-			prepareTileWalk(p, c, grid, compact_box_mult, last_pixel), p, c, grid, splat, off, item.w,
+			prepareTileWalk(p, c, grid, trainingFootprint(compact_box_mult, splat, fitting), last_pixel), p, c, grid, splat, off, item.w,
 			point_list_keys_ids_unsorted, divide(splat, P) * (grid.x * grid.y), reserve ? UINT32_MAX : tiles,
 			packed_begin_bit, packed_end_bit, reserve ? emit_counter + FORWARD::kEmitPairs : nullptr, emit_cap);
 		if (threadIdx.x == 0 && !reserve && written != tiles)
@@ -624,7 +717,7 @@ void FORWARD::preprocess(
 			out.large_splat_list, out.emit_counter, out.emit_cap, out.counted_large_cap, uncounted_large_cap,
 			out.means2D_conic_opacity,
 			scene.compact_box_mult, out.grid, lastPixelCentre(W, H), divisor(scene.P), out.packed_begin_bit,
-			out.point_list_keys_ids_unsorted);
+            !batch && out.visibility_filter_bits != nullptr, out.point_list_keys_ids_unsorted);
 	}
 }
 

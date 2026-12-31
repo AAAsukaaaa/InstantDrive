@@ -276,6 +276,11 @@ TrainingForwardResult trainingForward(Execution& execution, TrainingCall& call, 
 	const int P = s.means3D.size(0);
 	const int H = d.image_height;
 	const int W = d.image_width;
+	// Launch after the previous update and before both direct and spatial
+	// supervision. Pair overflow replays the draw here with the same targets.
+	for (const auto& source : d.packed_targets)
+		if (source.packed)
+			C10_CUDA_CHECK(instantgs::rgb::unpack(source, 1, H * W, c10::cuda::getCurrentCUDAStream()));
 	const CameraImageIndices image_indices = cameraImageIndices(d.image_indices);
 	auto projected_grads = bufferPrefix(s.projectedGradBuffer, (int64_t)projected_grads::atomicFloats(B, P),
 		"projected gradients");

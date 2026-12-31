@@ -130,6 +130,11 @@ def parser():
     draw.add_argument(
         "--evaluate", type=Path, help="Processed dataset root or scene directory for original-view PSNR"
     )
+    draw.add_argument(
+        "--detailed-metrics",
+        action="store_true",
+        help="Add static and human PSNR, luminance SSIM and frame_metrics.csv to --evaluate",
+    )
     check = commands.add_parser("verify", help="Check reload fidelity against train --verify")
     check.add_argument("model", type=Path)
     return cli
@@ -196,7 +201,8 @@ def main():
         args.output.mkdir(parents=True, exist_ok=True)
         with tempfile.TemporaryDirectory(prefix="inputs-", dir=args.output) as temp:
             args.cache = Path(temp)
-            report = train(args, start)
+            retained = {} if args.layers else None
+            report = train(args, start, retained=retained)
         if args.layers:
             from .checkpoint import write_json
             from .layers import export_layers
@@ -210,7 +216,8 @@ def main():
                 torch.cuda.empty_cache()
                 free, _ = torch.cuda.mem_get_info()
                 print(f"Reference views ready, free MiB = {free // (1 << 20)}", flush=True)
-            layers = export_layers(args.output, args.output / "layers")
+            layers = export_layers(retained, args.output / "layers")
+            del retained
             report.update(
                 layers_export_sec=layers["export_sec"], wall_with_layers_sec=perf_counter() - start
             )

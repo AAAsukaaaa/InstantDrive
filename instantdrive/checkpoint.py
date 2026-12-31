@@ -21,7 +21,8 @@ def write_json(path, value):
     os.replace(temp, path)
 
 
-def snapshot(path, meta, scene, views, actors, compact_box_mult):
+def snapshot(path, meta, scene, views, actors, compact_box_mult, *, retained=None):
+    """Save once and optionally share the CPU tensors with the layer writer."""
     g = scene.gaussians
     p = g.gaussian_parameters
     n = len(p.xyz)
@@ -81,6 +82,8 @@ def snapshot(path, meta, scene, views, actors, compact_box_mult):
     with temp.open("xb") as fp:
         torch.save(state, fp)
     os.replace(temp, path)
+    if retained is not None:
+        retained.update(state)
     return path.stat().st_size
 
 
