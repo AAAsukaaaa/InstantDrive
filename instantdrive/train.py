@@ -92,7 +92,7 @@ def train(args, start_wall, *, retained=None):
         bg_color=(0.0, 0.0, 0.0),
     )
     state = prepare_training_state(scene, opt, schedule)
-    if args.profile in ("fast960", "turbo960") and (
+    if args.warmup == 0 and (
         views.coverage["warmup_views"] or views.coverage["views_with_all_native_pixels"] != meta["images"]
     ):
         raise RuntimeError("Incomplete native training grid")

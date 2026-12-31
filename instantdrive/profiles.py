@@ -426,6 +426,8 @@ def configure(args):
     if selected == "fast960" and free < 4600:
         raise ValueError(f"{selected} needs at least 4600 MiB of free VRAM")
     settings = dict(COMMON, **PROFILES[selected])
+    if getattr(args, "full_resolution", False):
+        settings["warmup"] = 0
     for name in ("steps", "workers"):
         if getattr(args, name) is not None:
             settings[name] = getattr(args, name)

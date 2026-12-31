@@ -165,6 +165,53 @@ class Inputs(unittest.TestCase):
 
 
 class Resources(unittest.TestCase):
+    def test_explicit_arch_does_not_probe_device(self):
+        import os
+        from unittest.mock import patch
+
+        from instantdrive.__main__ import parser
+        from instantdrive.build import _target_arch
+
+        cli = parser().parse_args(["build", "--arch", "8.9"])
+        toolkit = SimpleNamespace(version=SimpleNamespace(cuda="12.8"))
+        with patch.dict(os.environ, TORCH_CUDA_ARCH_LIST="8.0"):
+            self.assertEqual(_target_arch(toolkit, cli.arch), "8.9")
+            self.assertEqual(os.environ["TORCH_CUDA_ARCH_LIST"], "8.9")
+            for invalid in ("", "7.5", "8", "8.9;9.0", "8.9+PTX", "8,9"):
+                with self.assertRaises(ValueError):
+                    _target_arch(toolkit, invalid)
+            toolkit.version.cuda = None
+            with self.assertRaises(RuntimeError):
+                _target_arch(toolkit, "8.9")
+
+    def test_quality_full_resolution_switch(self):
+        from unittest.mock import patch
+
+        from instantdrive.__main__ import parser
+        from instantdrive.profiles import configure
+
+        modes = [
+            (name, full)
+            for name in ("quality", "quality8", "fast960", "turbo960")
+            for full in (False, True)
+        ]
+        for name, full in modes:
+            with (
+                self.subTest(profile=name, full=full),
+                patch("instantdrive.profiles.available_mib", return_value=(22500, 24576)),
+            ):
+                cmd = ["train", "--data", "example", "-o", "run", "--profile", name]
+                args = parser().parse_args(cmd + (["--full-resolution"] if full else []))
+                configure(args)
+                self.assertEqual((args.width, args.steps), (960, 41400))
+                if name in ("fast960", "turbo960"):
+                    scene_budget(args, {"tracks": [{"points": 100}]})
+                settings = optimizer(args)
+                warmup = not full and name in ("quality", "quality8")
+                self.assertEqual(settings.res_downscales, [2.0] if warmup else [])
+                self.assertEqual(settings.res_downscale_until_iter, [650] if warmup else [])
+                self.assertEqual(settings.iterations, 41401)
+
     def test_native_profiles(self):
         for name in ("quality8", "fast960", "turbo960"):
             self.assertEqual(PROFILES[name]["steps"], 41400)

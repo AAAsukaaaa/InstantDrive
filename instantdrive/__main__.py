@@ -65,6 +65,9 @@ def parser():
     build = commands.add_parser("build", help="Build the packaged CUDA backend ahead of time")
     build.add_argument("--verbose", action="store_true")
     build.add_argument("--rebuild", action="store_true")
+    build.add_argument(
+        "--arch", metavar="M.m", help="Build for a specific CUDA capability without probing a GPU, e.g. 8.9"
+    )
     fit = commands.add_parser("train", help="Fit one scene and write an inference checkpoint")
     fit.add_argument("--data", type=Path, required=True, help="Processed dataset root or scene folder")
     fit.add_argument("--scene", help="Scene ID when --data points at a dataset root")
@@ -74,6 +77,11 @@ def parser():
         "--speed-priority",
         action="store_true",
         help="For turbo960, reduce static point count and update SH less frequently while retaining all pixels, steps and tracks",
+    )
+    fit.add_argument(
+        "--full-resolution",
+        action="store_true",
+        help="Use the profile's target width from the first update, skipping reduced-resolution warmup",
     )
     fit.add_argument("--steps", type=int, help="Override the optimizer update count (>=1600)")
     fit.add_argument(
@@ -173,7 +181,7 @@ def main():
     from .build import load
 
     if args.command == "build":
-        backend = load(args.verbose, args.rebuild)
+        backend = load(args.verbose, args.rebuild, arch=args.arch)
         print(f"InstantDrive backend ready in {perf_counter() - start:.2f} s at {backend.__file__}")
         return
     if args.command == "export-layers":

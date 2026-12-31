@@ -5,6 +5,7 @@ from __future__ import annotations
 import hashlib
 import importlib.util
 import os
+import re
 import sys
 import sysconfig
 from pathlib import Path
@@ -34,17 +35,28 @@ def _environment():
     os.environ.setdefault("MAX_JOBS", "3" if os.name == "nt" else "6")
 
 
-def load(verbose=False, rebuild=False):
-    if MODULE in sys.modules:
-        return sys.modules[MODULE]
-    import torch
-
+def _target_arch(torch, requested):
+    if requested is not None:
+        if not re.fullmatch(r"[1-9][0-9]?\.[0-9]", requested) or int(requested.split(".")[0]) < 8:
+            raise ValueError("Use a CUDA capability such as --arch 8.9 (minimum 8.0).")
+        if not torch.version.cuda:
+            raise RuntimeError("Building requires the CUDA version of PyTorch, even without a visible GPU.")
+        os.environ["TORCH_CUDA_ARCH_LIST"] = requested
+        return requested
     if not torch.cuda.is_available():
         raise RuntimeError("InstantDrive needs a CUDA-enabled PyTorch and an NVIDIA GPU.")
     major, minor = torch.cuda.get_device_capability()
     if major < 8:
         raise RuntimeError("This backend needs compute capability 8.0 or newer.")
-    arch = os.environ.setdefault("TORCH_CUDA_ARCH_LIST", f"{major}.{minor}")
+    return os.environ.setdefault("TORCH_CUDA_ARCH_LIST", f"{major}.{minor}")
+
+
+def load(verbose=False, rebuild=False, *, arch=None):
+    if MODULE in sys.modules:
+        return sys.modules[MODULE]
+    import torch
+
+    arch = _target_arch(torch, arch)
     sources = sorted(p for p in SOURCE.rglob("*") if p.suffix in (".h", ".cuh", ".cu", ".cpp"))
     if not sources:
         raise FileNotFoundError(f"CUDA sources missing in {SOURCE}")
