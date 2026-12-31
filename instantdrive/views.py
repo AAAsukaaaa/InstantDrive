@@ -8,22 +8,11 @@ import torch.nn.functional as F
 
 from .engine import backend, camera_upload
 from .engine.cameras import Camera, CameraSet
-
-
-def sky_color(cameras):
-    samples = []
-    for c in cameras:
-        rgb = c.rgb[::4, ::8, ::8]
-        bits = c.mask_bits[::4, ::8, ::8]
-        samples.append(rgb[(bits & 1) > 0])
-    samples = np.concatenate(samples)
-    color = np.median(samples, axis=0) if len(samples) else np.full(3, 128.0)
-    return torch.tensor(color, device="cuda", dtype=torch.float32) / 255.0
+from .targets import Targets, capacity
 
 
 class Views(CameraSet):
-    def __init__(self, args, meta, schedule, actors, cameras):
-        initial_color = sky_color(cameras)
+    def __init__(self, args, meta, schedule, actors, cameras, targets=None):
         n = meta["frames"]
         cams = meta["cameras"]
         if [c["id"] for c in cams] != list(range(5)):
@@ -51,29 +40,17 @@ class Views(CameraSet):
         axes = torch.cat([torch.stack([p[2] for p in transforms]).flatten(1), offsets], dim=1).contiguous()
         scales = [1.0] + [v for v, _ in schedule.resolution_schedule]
         self.resolution_cameras = [[None] * count for _ in scales]
-        maxpix = max(c["width"] * ((c["height"] + 1) & ~1) for c in cams)
-        # Store uniform label runs once and use a variable-length ray table. A single busy frame
-        # no longer dictates the allocation for all other views.
-        rows = [cameras[j].ray_sets[t] for t in range(n) for j in range(5)]
-        sizes = np.asarray([len(r) for r, _, _ in rows], dtype=np.int64)
-        stride = int(sizes.sum()) + count
-        if stride >= 2**31 or maxpix * count >= 2**31:
-            raise ValueError("Scene exceeds CUDA index range")
-        self.stride = stride
-        header = np.zeros((count, 2), dtype=np.int32)
-        header[:, 0] = count + np.cumsum(sizes) - sizes
-        self.rays = torch.from_numpy(np.concatenate([header] + [r for r, _, _ in rows])).cuda()
-        packed = backend.pack_masks([c.mask_bits for c in cameras], maxpix)
-        self.bits = torch.from_numpy(packed).cuda()
-        del packed
+        maxpix = capacity(cams)
+        if targets is None:
+            targets = Targets.pack(meta, cameras)
+        initial_color = torch.tensor(targets.sky, device="cuda", dtype=torch.float32) / 255.0
+        self.stride = stride = len(targets.rays)
+        self.rays = torch.from_numpy(targets.rays).cuda()
+        self.bits = torch.from_numpy(targets.bits).cuda()
         Kinfo = torch.zeros((count, 8), device="cuda")
-        Kinfo[:, 6:] = torch.tensor(
-            [[h, len(r) - h] for r, h, _ in rows], device="cuda", dtype=torch.float32
-        )
-        self.dynamic = [i for i, (_, _, active) in enumerate(rows) if active]
-        del rows
-        for source in cameras:
-            del source.ray_sets
+        Kinfo[:, 6:] = torch.tensor(targets.index[:, :2], device="cuda", dtype=torch.float32)
+        self.dynamic = np.flatnonzero(targets.index[:, 2]).tolist()
+        del targets
         self.rgb_bytes = 0
         for j, c in enumerate(cams):
             h, w, K = c["height"], c["width"], c["K"]

@@ -19,7 +19,7 @@ from .engine.schedule import training_schedule
 from .input_cache import prepared_inputs
 from .motion import Actors
 from .profiles import MIB, optimizer, scene_budget
-from .seeds import draw
+from .seeds import prepared_seeds
 from .views import Views
 
 
@@ -27,10 +27,10 @@ def train(args, start_wall):
     out = args.output
     folder = args.cache
     torch.cuda.reset_peak_memory_stats()
-    (meta, cameras, points, initial_rgb), input_cache = prepared_inputs(args)
+    (meta, cameras, points, initial_rgb), input_cache, targets, entry = prepared_inputs(args)
     scene_budget(args, meta)
     inputs_ready = time.perf_counter()
-    meta, static_xyz, static_rgb = draw(meta, points, initial_rgb)
+    (meta, static_xyz, static_rgb), seed_cache = prepared_seeds(meta, points, initial_rgb, entry)
     del points, initial_rgb
     torch.cuda.empty_cache()
     write_json(out / "scene.json", meta)
@@ -63,7 +63,8 @@ def train(args, start_wall):
         )
     bbox = np.array(meta["aabb"])
     extent = float(np.max(bbox[1] - bbox[0]) * 0.55)
-    views = Views(args, meta, schedule, actors, cameras)
+    views = Views(args, meta, schedule, actors, cameras, targets)
+    del targets
     torch.cuda.empty_cache()
     print(
         "Loaded cameras",
@@ -184,6 +185,8 @@ def train(args, start_wall):
         unobserved_tracks=len(meta["unobserved"]),
         preparation_sec=meta["preparation_seconds"],
         input_cache=input_cache,
+        seed_cache=seed_cache,
+        seed_selection_sec=meta["seed_selection_sec"],
         free_mib_at_start=args.free_mib,
         device_total_mib=args.total_mib,
         min_free_mib=min_free // MIB,

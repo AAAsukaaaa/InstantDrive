@@ -10,10 +10,12 @@ import tempfile
 from pathlib import Path
 from time import perf_counter
 from types import SimpleNamespace
+from zipfile import BadZipFile
 
 import cv2
 import numpy as np
 
+from .targets import Targets
 from .waymo import mask_folder, prepare
 
 
@@ -47,7 +49,7 @@ def signature(args):
         info = record.stat()
         source.append(("", record.name, info.st_size, info.st_mtime_ns))
     options = [
-        "instantdrive-waymo-inputs-1",
+        "instantdrive-waymo-inputs-2",
         str(root),
         args.seed,
         args.width,
@@ -63,12 +65,12 @@ def signature(args):
         sorted(source),
     ]
     key = hashlib.sha256(json.dumps(options, separators=(",", ":")).encode())
-    for rel in ("waymo.py", "input_cache.py", "csrc/boxes.cpp"):
+    for rel in ("waymo.py", "targets.py", "input_cache.py", "csrc/boxes.cpp"):
         key.update((Path(__file__).parent / rel).read_bytes())
     return key.hexdigest()[:24]
 
 
-def _store(root, key, values, tracks):
+def _store(root, key, values, tracks, targets):
     meta, cameras, xyz, rgb = values
     root.mkdir(exist_ok=True, parents=True)
     with tempfile.TemporaryDirectory(dir=root, prefix=".preparing-") as folder:
@@ -76,13 +78,10 @@ def _store(root, key, values, tracks):
         tmp.mkdir()
         np.save(tmp / "xyz.npy", xyz, allow_pickle=False)
         np.save(tmp / "colors.npy", rgb, allow_pickle=False)
+        targets.store(tmp)
         for i, c in enumerate(cameras):
             np.save(tmp / f"rgb{i}.npy", c.rgb, allow_pickle=False)
-            np.save(tmp / f"mask{i}.npy", c.mask_bits, allow_pickle=False)
             np.save(tmp / f"pose{i}.npy", c.cam_to_worlds.numpy(), allow_pickle=False)
-            idx = np.array([(len(r), d, int(active)) for r, d, active in c.ray_sets], dtype=np.int64)
-            np.save(tmp / f"index{i}.npy", idx, allow_pickle=False)
-            np.save(tmp / f"rays{i}.npy", np.concatenate([r for r, _, _ in c.ray_sets]), allow_pickle=False)
         for track in meta["tracks"]:
             name = f"track_{int(track['id'])}.npz"
             shutil.copyfile(tracks / name, tmp / name)
@@ -111,16 +110,9 @@ def _restore(entry, args):
     cameras = []
     for i, cam in enumerate(meta["cameras"]):
         shape = (n, cam["height"], cam["width"])
-        index = read(f"index{i}", np.int64, (n, 3))
-        if np.any(index < 0) or np.any(index[:, 1] > index[:, 0]):
-            raise ValueError("Invalid cached ray offsets")
-        rays = read(f"rays{i}", np.int32, (int(index[:, 0].sum()), 2))
-        groups = np.split(rays, index[:, 0].cumsum()[:-1])
         camera = SimpleNamespace(
             rgb=read(f"rgb{i}", np.uint8, (*shape, 3)),
-            mask_bits=read(f"mask{i}", np.uint8, shape),
             cam_to_worlds=torch.from_numpy(read(f"pose{i}", np.float32, (n, 4, 4))),
-            ray_sets=[(r, int(z[1]), bool(z[2])) for r, z in zip(groups, index)],
         )
         cameras.append(camera)
     xyz = np.load(entry / "xyz.npy", mmap_mode="c", allow_pickle=False)
@@ -132,33 +124,34 @@ def _restore(entry, args):
         shutil.copyfile(entry / name, args.cache / name)
     args.people = meta["human_masks"]
     meta.update(seed_points=args.points, voxel_m=args.voxel)
-    return meta, cameras, xyz, rgb
+    return (meta, cameras, xyz, rgb), Targets.read(entry, meta)
 
 
 def prepared_inputs(args):
     start = perf_counter()
     if not args.input_cache:
-        return prepare(args), "off"
+        return prepare(args), "off", None, None
     root = args.input_cache.resolve()
     key = signature(args)
     entry = root / key
     if (entry / "scene.json").is_file():
         try:
-            values = _restore(entry, args)
-        except (OSError, ValueError, KeyError, EOFError, TypeError, IndexError) as exc:
+            values, targets = _restore(entry, args)
+        except (OSError, ValueError, KeyError, EOFError, TypeError, IndexError, BadZipFile) as exc:
             print("Unreadable input cache. Preparing from source.", exc, flush=True)
-            return prepare(args), "bypass"
+            return prepare(args), "bypass", None, None
         status = "hit"
     else:
         values = prepare(args)
         if signature(args) != key:
             raise RuntimeError("Scene inputs changed while reading. Retry on a stable dataset.")
+        targets = Targets.pack(values[0], values[1])
         try:
-            _store(root, key, values, args.cache)
+            _store(root, key, values, args.cache, targets)
             status = "created"
         except OSError as exc:
             print("Could not save optional input cache.", exc, flush=True)
             status = "bypass"
     values[0]["preparation_seconds"] = perf_counter() - start
     print("Input cache", status, key, flush=True)
-    return values, status
+    return values, status, targets, entry if status != "bypass" else None

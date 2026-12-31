@@ -246,6 +246,93 @@ class Resources(unittest.TestCase):
                 self.assertGreater(args.separate_until, 0)
                 self.assertGreater(args.mix_every, 0)
 
+    def test_cached_targets_match_camera_order_and_detect_bad_offsets(self):
+        from instantdrive.targets import Targets
+
+        meta = {"frames": 2, "cameras": [{"width": 8, "height": 7} for _ in range(5)]}
+        index = np.array([[i, 0, i % 2] for i in range(10)], dtype=np.int32)
+        rays = np.zeros((55, 2), dtype=np.int32)
+        rays[:10, 0] = 10 + np.cumsum(index[:, 0]) - index[:, 0]
+        data = Targets(np.zeros(3, np.float32), index, np.zeros(40, np.uint8), rays)
+        with tempfile.TemporaryDirectory() as tmp:
+            folder = Path(tmp)
+            data.store(folder)
+            copy = Targets.read(folder, meta)
+            for key, value in vars(data).items():
+                self.assertTrue(np.array_equal(value, getattr(copy, key)))
+            copy.rays[3, 0] = -1
+            with self.assertRaisesRegex(ValueError, "offsets"):
+                copy.validate(meta)
+            data.bits = data.bits[:-1]
+            with self.assertRaisesRegex(ValueError, "label table"):
+                data.validate(meta)
+
+    def test_seed_cache_scoped_to_draw_parameters(self):
+        from unittest.mock import patch
+
+        from instantdrive.seeds import prepared_seeds
+
+        xyz = np.random.default_rng(4).random((1500, 3)).astype(np.float32)
+        rgb = np.zeros(xyz.shape, np.uint8)
+
+        def draw(meta, p, c):
+            m = min(len(p), meta["seed_points"])
+            meta.update(aabb=[[0.0] * 3, [1.0] * 3], seed_points=m)
+            return meta, p[:m], c[:m]
+
+        with (
+            tempfile.TemporaryDirectory() as tmp,
+            patch("instantdrive.seeds.draw", side_effect=draw) as sampler,
+        ):
+            entry = Path(tmp)
+            args = {"seed": 0, "seed_points": 1400, "voxel_m": 0.04}
+
+            def check(mode, **kwargs):
+                result, status = prepared_seeds(dict(args, **kwargs), xyz, rgb, entry)
+                self.assertEqual(status, mode)
+                n = result[0]["seed_points"]
+                np.testing.assert_array_equal(result[1], xyz[:n])
+                np.testing.assert_array_equal(result[2], rgb[:n])
+
+            check("created")
+            check("hit")
+            next(entry.glob("seeds-*.npz")).write_bytes(b"bad")
+            check("created")
+            check("created", voxel_m=0.042)
+            check("created", seed_points=1300)
+            check("created", seed=1)
+            check("hit")
+            self.assertEqual(sampler.call_count, 5)
+
+    def test_speed_priority_keeps_full_views_and_tracks(self):
+        for n, expected in [(1, "open"), (60, "busy")]:
+
+            def settings(fast, count=n):
+                args = SimpleNamespace(
+                    **dict(COMMON, **PROFILES["turbo960"]),
+                    profile="turbo960",
+                    free_mib=6000,
+                    speed_priority=fast,
+                )
+                meta = {"tracks": [{"points": 1500} for _ in range(count)]}
+                scene_budget(args, meta)
+                self.assertEqual(meta["seed_points"], args.points)
+                return args
+
+            normal, fast = settings(False), settings(True)
+            opt = optimizer(fast)
+            self.assertEqual(fast.budget_mode, expected)
+            self.assertEqual((fast.width, fast.steps, fast.warmup), (960, 41400, 0))
+            self.assertEqual(fast.tint_knots, normal.tint_knots)
+            self.assertEqual(opt.iterations, 41401)
+            self.assertEqual(opt.res_downscales, [])
+            self.assertEqual(len(opt.sh_degree_iterations), 3)
+            self.assertGreaterEqual(opt.direct_from, fast.cutover)
+            self.assertLessEqual(fast.initial_capacity, fast.capacity // 2)
+            self.assertLess(fast.points, normal.points)
+            self.assertLess(fast.capacity, normal.capacity)
+            self.assertGreaterEqual(fast.sh_period, normal.sh_period)
+
     def test_memory_tiers(self):
         self.assertEqual(choose_profile(20000), "quality")
         self.assertEqual(choose_profile(6000), "laptop")

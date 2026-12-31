@@ -63,6 +63,7 @@ python -m instantdrive render outputs\000 --camera 0 --frames 0 50 100 --images 
 | --- | ---: | ---: | ---: | ---: |
 | `quality` | 960 | 41,400 | 900,000 | 3,600,000 |
 | `turbo960` | 960 | 41,400 | 572,000 or 906,000 | 935,000 or 1,735,000 |
+| `turbo960 --speed-priority` | 960 | 41,400 | 532,000 or 834,000 | 810,000 or 1,440,000 |
 | `fast960` | 960 | 41,400 | 596,000 or 840,000 | 880,000 or 1,390,000 |
 | `quality8` | 960 | 41,400 | 900,000 | 2,000,000 |
 | `laptop` | 640 | 16,000 | 300,000 | 1,050,000 |
@@ -71,6 +72,8 @@ python -m instantdrive render outputs\000 --camera 0 --frames 0 50 100 --images 
 `auto` selects a profile using free GPU memory at startup. It prefers `quality` from 13 GiB free, `laptop` from 5,000 MiB and `compact` from 3,100 MiB. These thresholds are estimates for sequences of about 200 frames. Every preset uses every frame and all five cameras. Choose `compact` to leave additional margin for other applications. Each GPU process owns one scene. Use `CUDA_VISIBLE_DEVICES` to select the GPU.
 
 ### Editable 960-pixel scenes
+
+`turbo960` prioritizes reconstruction quality by default. Add `--speed-priority` for a smaller static seed budget, tighter screen bounds and less frequent higher-order SH and spatial loss updates. Both modes retain all five native images at every timestamp, 41,400 optimizer updates, the same actor caps and editable exports. Expect a trade-off in fine background detail and structural similarity.
 
 Use `turbo960` to fit all five cameras at native width for 41,400 optimizer updates and save independent layers. The training grid is 960 × 640 for the three forward cameras and 960 × 443 for the two side cameras on the Waymo examples. The profile needs at least 5,100 MiB free. It uses the larger background budget with up to eight tracks, fewer than 32,000 actor points and at least 5,500 MiB free. Other profiles accept `--layers`. Use `--no-layers` to keep just the inference checkpoint.
 
@@ -107,7 +110,7 @@ python -m instantdrive render outputs\066_960 --camera 0 1 2 3 4 --evaluate $Dat
 
 The higher-detail `quality8` mode uses the original 649-update half-resolution warmup, the longer two-view phase and a 2-million-point ceiling. It takes longer and consumes more memory. `fast960` checks for at least 4,600 MiB free and `quality8` checks for 5,700 MiB. Large or unusually dense scenes may need more. The original `auto` choices remain unchanged.
 
-For repeated fits, optionally append `--input-cache D:\cache\instantdrive` to the train command. The first run builds local prepared inputs and may take longer. Further runs can reuse the same untrained inputs. Provision several GB per scene and input configuration, use a new run path and keep this cache private. Cache keys rely on file paths, sizes and timestamps. If you preserve all three while changing the input, use a fresh cache folder. Caching is disabled by default and unavailable with `--smpl-model`.
+For repeated fits, optionally append `--input-cache D:\cache\instantdrive` to the train command. The first run builds local prepared inputs and may take longer. Further runs reuse untrained inputs including packed masks and depth rays. The initial point sample is cached separately by seed, voxel size and point budget. Provision several GB per scene and input configuration, use a new run path and keep this cache private. Cache keys rely on file paths, sizes and timestamps. If you preserve all three while changing the input, use a fresh cache folder. Caching is disabled by default and unavailable with `--smpl-model`.
 
 Inspect `train.json` for `updates_verified`, `pixel_sampling`, `input_cache`, `training_sec` and `wall_sec`. Run `build` once before timing. Wall time runs from command initialization through model save. Post-fit verification and video export are timed separately. The 60-second target depends on the scene, GPU power limit and other desktop loads. See [memory layout and update schedule](docs/architecture.md#memory-and-time-on-a-laptop).
 

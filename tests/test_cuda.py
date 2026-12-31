@@ -108,6 +108,7 @@ class GPUIntegration(unittest.TestCase):
                 subprocess.run([*cli, "--output", str(folder)], check=True)
                 report = json.loads((folder / "train.json").read_text())
                 self.assertEqual(report["input_cache"], mode)
+                self.assertEqual(report["seed_cache"], mode)
                 self.assertEqual(report["updates_verified"], 1600)
 
             def read_scene(name):
@@ -302,7 +303,9 @@ class GPUIntegration(unittest.TestCase):
             live = LiveScene(out / "layers")
             key = live.ids[0]
             start, end, _ = actor_range(live.model, key)
-            change = dict(id=key, **operation([0, 0, 0], 100, rgb_delta=(0.3, -0.1, 0.1)))
+            change = dict(
+                id=key, **operation([0, 0, 0], 100, rgb_delta=(0.3, -0.1, 0.1), max_scale_m=0.007)
+            )
             self.assertEqual(live.edit_points(change), end - start)
             live.render(2, 0, "solo", key)
             live.render(2, 0, "source")
@@ -312,11 +315,50 @@ class GPUIntegration(unittest.TestCase):
             reference = compose_layers(out / "layers", changes=saved / "changes.json")
             self.assertTrue(torch.equal(reference["tensors"]["dc"], live.renderer.params.dc.cpu()))
             self.assertTrue(torch.equal(reference["tensors"]["dc"], load_model(saved)["tensors"]["dc"]))
+            self.assertTrue(
+                torch.equal(reference["tensors"]["scaling"], live.renderer.params.scaling.cpu())
+            )
             self.assertEqual(live.undo_brush(), change)
+            self.assertTrue(torch.equal(model["tensors"]["scaling"], live.renderer.params.scaling.cpu()))
             self.assertEqual(live.edit_points(change), end - start)
             live.reset_track(key)
             self.assertFalse(live.brushes)
             self.assertTrue(torch.equal(live.renderer.params.dc.cpu(), model["tensors"]["dc"]))
+
+    def test_speed_priority_layers(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp) / "007"
+            out = Path(tmp) / "speed"
+            make_fixture(root)
+            subprocess.run(
+                [
+                    sys.executable,
+                    "-m",
+                    "instantdrive",
+                    "train",
+                    "--data",
+                    str(root),
+                    "-o",
+                    str(out),
+                    "--profile",
+                    "turbo960",
+                    "--speed-priority",
+                    "--steps",
+                    "3200",
+                    "--verify",
+                ],
+                check=True,
+            )
+            stats = json.loads((out / "train.json").read_text())
+            settings = json.loads((out / "settings.json").read_text())
+            self.assertTrue(settings["joint"]["speed_priority"])
+            self.assertEqual(stats["updates_verified"], 3200)
+            self.assertEqual(stats["training_width"], 960)
+            self.assertEqual(stats["pixel_sampling"]["views_with_all_native_pixels"], 40)
+            self.assertEqual(stats["direct_rgb_updates"] + stats["spatial_loss_updates"], 3200)
+            self.assertEqual(stats["finite_faults"], 0)
+            self.assertTrue((out / "layers" / "static.ply").is_file())
+            self.assertTrue(json.loads((out / "layers" / "layers.json").read_text())["actors"])
 
     def test_fit_reload_render(self):
         with tempfile.TemporaryDirectory() as tmp:

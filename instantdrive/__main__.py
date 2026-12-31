@@ -61,6 +61,11 @@ def parser():
     fit.add_argument("--scene", help="Scene ID when --data points at a dataset root")
     fit.add_argument("--output", "-o", type=Path, required=True, help="New run directory")
     fit.add_argument("--profile", choices=["auto", *PROFILES], default="auto")
+    fit.add_argument(
+        "--speed-priority",
+        action="store_true",
+        help="For turbo960, reduce static point count and update SH less frequently while retaining all pixels, steps and tracks",
+    )
     fit.add_argument("--steps", type=int, help="Override the optimizer update count (>=1600)")
     fit.add_argument("--workers", type=int, help="CPU image and point cloud workers")
     fit.add_argument("--seed", type=int, default=0)
@@ -180,6 +185,8 @@ def main():
                 raise ValueError("Choose a cache directory outside both the scene and the run directory.")
         if args.workers is not None and args.workers < 1:
             raise ValueError("--workers must be positive")
+        if args.speed_priority and args.profile != "turbo960":
+            raise ValueError("--speed-priority needs --profile turbo960")
         configure(args)
         if args.layers is None:
             args.layers = args.profile == "turbo960"

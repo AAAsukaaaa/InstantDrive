@@ -618,7 +618,7 @@ class Editor:
             ).pack(fill="x")
 
         label(("局部坐标  " if actor else "世界坐标  ") + "   ".join(f"{k:.2f}" for k in center) + "  m")
-        label("骨骼绑定点支持颜色和隐藏。" if bound else "青色为选区预览。调节后点应用写入。")
+        label("绑定点可改色、限制尺度或隐藏。" if bound else "青色为选区预览。调节后点应用写入。")
         channels = {
             "亮度": (1, 1, 1),
             "红色": (1, 0, 0),
@@ -634,13 +634,14 @@ class Editor:
         ready = False
 
         def change(mark=False):
-            radius, x, y, z, light = [q.get() for q in values]
+            radius, x, y, z, light, limit = [q.get() for q in values]
             edit = operation(
                 center,
                 radius,
                 (x, y, z),
                 (-0.2, 0.55, 0.35) if mark else tuple(light * q for q in channels[tone.get()]),
                 False if mark else hidden.get(),
+                max_scale_m=0 if mark else limit,
             )
             if actor:
                 edit["id"] = track_id
@@ -676,6 +677,7 @@ class Editor:
             ("左右  Y", -8, 8, 0.05, 0),
             ("高度  Z", -4, 4, 0.05, 0),
             ("颜色增量", -0.7, 0.7, 0.01, 0),
+            ("单点尺度上限  m  ·  0 关闭", 0, 1.5, 0.01, 0),
         ):
             v = tk.DoubleVar(popup, initial)
             values.append(v)

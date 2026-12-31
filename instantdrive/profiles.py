@@ -229,6 +229,68 @@ TURBO_OPT = {
     },
 }
 
+# Optional latency-oriented delta. Preserve all views, native pixels and
+# actor caps, with a smaller static budget and lower SH update frequency.
+SPEED_BUDGET = {
+    "open": {
+        "sh_period": 6,
+        "sh_gain": 1.84,
+        "cutover": 2190,
+        "densify": 2200,
+        "compact_box": 0.66,
+        "prune_opacity": 0.099,
+        "capacity": 2880000,
+        "initial_capacity": 1390000,
+        "points": 834000,
+        "sky_size": 536,
+        "sh_cycle_start": 2230,
+        "transmittance_stop": 0.00331,
+        "filter_variance": 0.218,
+        "rays": 270,
+        "camera_lr": 0.00077,
+        "affine_lr": 0.0056,
+        "side_every": 9,
+        "voxel": 0.04,
+    },
+    "busy": {
+        "points": 532000,
+        "capacity": 1620000,
+        "initial_capacity": 810000,
+        "voxel": 0.042,
+        "sh_period": 8,
+        "sh_gain": 1.95,
+        "sh_cycle_start": 1430,
+        "cutover": 940,
+        "densify": 1430,
+        "prune_opacity": 0.226,
+        "rays": 181,
+        "transmittance_stop": 0.00338,
+        "actor_period": 4,
+        "camera_lr": 0.00029,
+        "affine_lr": 0.00315,
+        "side_every": 11,
+        "sky_size": 471,
+    },
+}
+SPEED_OPT = {
+    "open": {
+        "dssim_every": 8,
+        "direct_from": 2210,
+        "direct_gain": 1.236,
+        "feature_rest_lr": 0.00214,
+        "lambda_l2": 14.65,
+        "direct_contrast": 0.43,
+    },
+    "busy": {
+        "lambda_dssim": 0.5,
+        "lambda_l2": 14.8,
+        "dssim_every": 7,
+        "direct_from": 1850,
+        "direct_gain": 1.32,
+        "direct_contrast": 0.09,
+    },
+}
+
 COMMON = {
     "actor_scale_limit": 0.0,
     "sh_period": 1,
@@ -284,6 +346,8 @@ def scene_budget(args, meta):
         vars(args).update(OPEN_BUDGET)
     if turbo:
         vars(args).update(TURBO_BUDGET[mode])
+        if getattr(args, "speed_priority", False):
+            vars(args).update(SPEED_BUDGET[mode])
         # Keep even a fully visible track table under 18M RGB entries.
         # Each entry uses three float4 values on the GPU including Adam.
         args.tint_knots = min(args.tint_knots, 18_000_000 // max(1, actor_points))
@@ -364,6 +428,8 @@ def optimizer(args):
     rates = OPTIMIZATION[mode]
     if getattr(args, "profile", None) == "turbo960":
         rates = {**rates, **TURBO_OPT[mode]}
+        if getattr(args, "speed_priority", False):
+            rates.update(SPEED_OPT[mode])
     options = []
     for key, value in rates.items():
         options.append("--" + key)

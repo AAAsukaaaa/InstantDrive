@@ -5,7 +5,7 @@ from __future__ import annotations
 import numpy as np
 import torch
 
-EDIT_FIELDS = ("xyz", "dc", "opacity")
+EDIT_FIELDS = ("xyz", "dc", "opacity", "scaling")
 SH_C0 = 0.28209479177387814
 
 
@@ -16,11 +16,16 @@ def _triple(value, limit):
     return v.tolist()
 
 
-def operation(center_m, radius_m, translation_m=(0, 0, 0), rgb_delta=(0, 0, 0), hidden=False):
+def operation(
+    center_m, radius_m, translation_m=(0, 0, 0), rgb_delta=(0, 0, 0), hidden=False, max_scale_m=0.0
+):
     """A sphere selects centers in the *current* scene, after earlier edits."""
     if not (0 < float(radius_m) <= 1000 and type(hidden) is bool):
         raise ValueError("Invalid brush radius or hidden flag")
+    if isinstance(max_scale_m, bool) or not (max_scale_m == 0 or 1.0e-5 <= float(max_scale_m) <= 1000):
+        raise ValueError("Invalid Gaussian scale limit in meters")
     return {
+        **({"max_scale_m": float(max_scale_m)} if max_scale_m else {}),
         "center_m": _triple(center_m, 1.0e6),
         "radius_m": float(radius_m),
         "translation_m": _triple(translation_m, 1.0e4),
@@ -43,6 +48,11 @@ def brush(tensors, start, edit, stop=None):
     x, y, z = (xyz - center).square().unbind(1)
     indices = torch.where((x + y + z) <= edit["radius_m"] ** 2)[0] + start
     if len(indices):
+        if limit := edit.get("max_scale_m"):
+            # Scales are log standard deviations along the local principal axes.
+            # Share one host-computed threshold for identical CPU and CUDA replay.
+            logs = tensors["scaling"]
+            logs[indices] = logs[indices].clamp_max(float(np.log(limit)))
         if edit["hidden"]:
             tensors["opacity"][indices] = -24.0
         if any(edit["translation_m"]):

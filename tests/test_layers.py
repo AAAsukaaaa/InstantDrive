@@ -326,6 +326,33 @@ class Layers(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "No Gaussian"):
             compose_layers(self.layers, changes=doc)
 
+    def test_limit_oversized_splats(self):
+        from instantdrive.static_edits import operation
+
+        src = self.original["tensors"]
+        edit = operation([0, 0, 0], 10, max_scale_m=0.18)
+        result = compose_layers(
+            self.layers,
+            changes={
+                "changes": [],
+                "scene": self.original["scene"],
+                "actor_brushes": [dict(id=12, **edit)],
+                "static": [operation([0, 0, 0], 10, max_scale_m=0.93)],
+            },
+        )
+        dst = result["tensors"]
+        ref = src["scaling"].clone()
+        ref[:17].clamp_max_(float(np.log(0.18)))
+        ref[54:].clamp_max_(float(np.log(0.93)))
+        self.assertTrue(torch.equal(dst["scaling"], ref))
+        for name, value in src.items():
+            if name != "scaling":
+                self.assertTrue(torch.equal(dst[name], value), name)
+        self.assertNotIn("max_scale_m", operation([1, 1, 1], 2))
+        for val in [-1.0, float("nan"), float("inf"), True, 1.0e-20]:
+            with self.assertRaises(ValueError):
+                operation([0, 0, 0], 10, max_scale_m=val)
+
     def test_thin_axis_roundtrip(self):
         # An older trained Gaussian can have a numerically flat axis.
         path = self.root / "thin.ply"
