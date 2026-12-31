@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from dataclasses import dataclass, replace
+from dataclasses import replace
 from datetime import datetime
 from pathlib import Path
 from typing import ClassVar
@@ -13,24 +13,18 @@ import torch
 from .actor_brush import actor_brush, actor_range, apply_actor_edits, pick_actor
 from .checkpoint import Renderer, write_json
 from .layers import (
+    Transform,
     adjust_pose,
     compose_layers,
     export_layers,
     motion_curve,
     original_visibility,
+    read_changes,
     save_composition,
     set_visibility,
 )
 from .static_edits import EDIT_FIELDS, brush, operation, pick_static
 from .track_index import best_view
-
-
-@dataclass(frozen=True)
-class Transform:
-    offset: tuple[float, float, float] = (0.0, 0.0, 0.0)
-    yaw: float = 0.0
-    hidden: bool = False
-    keys: tuple[tuple[int, float, float, float, float], ...] = ()
 
 
 class LiveScene:
@@ -74,7 +68,7 @@ class LiveScene:
             self.edits[track_id] = transform
         self._rev += 1
 
-    def _apply_brushes(self, changes):
+    def _apply_brushes(self, changes, *, strict=False):
         # Restore only the ranges touched in the previous preview. Static
         # background and different object IDs never share a brush selection.
         buffers = {key: getattr(self.renderer.params, key) for key in EDIT_FIELDS}
@@ -92,6 +86,8 @@ class LiveScene:
                 start = self.model["offsets"][-1]
                 self._dirty_ranges.add((start, None))
                 count = brush(buffers, start, edit)
+            if strict and not count:
+                raise ValueError("No matching Gaussian centers in brush")
         self._last = None
         return count
 
@@ -181,7 +177,53 @@ class LiveScene:
         j = self.ids.index(track_id)
         return best_view(self.model, self.poses[:, j], self.timeline[:, j])
 
-    def save(self, parent, frame):
+    def changes(self, frame, camera=None, selected=None):
+        """A lightweight edit log relative to the originally opened layers."""
+        return {
+            "scene": self.model["scene"],
+            "frame": frame,
+            "camera": camera,
+            "selected": selected,
+            "static": [e for e in self.brushes if "id" not in e],
+            "actor_brushes": [e for e in self.brushes if "id" in e],
+            "brush_order": "".join("a" if "id" in e else "s" for e in self.brushes),
+            "changes": [
+                {
+                    "id": k,
+                    "translation_m": list(t.offset),
+                    "yaw_deg": t.yaw,
+                    "hidden": t.hidden,
+                    "keyframes": list(t.keys),
+                }
+                for k, t in self.edits.items()
+            ],
+        }
+
+    def save_changes(self, parent, frame, camera=None, selected=None):
+        parent = Path(parent)
+        parent.mkdir(parents=True, exist_ok=True)
+        path = parent / datetime.now().strftime("changes_%Y%m%d_%H%M%S_%f.json")
+        write_json(path, self.changes(frame, camera, selected))
+        return path
+
+    def load_changes(self, source):
+        """Replace edits, restoring the previous preview if any brush fails."""
+        transforms, brushes, view = read_changes(self.model, source)
+        previous = list(self.brushes) if self._dirty_ranges else []
+        try:
+            self._apply_brushes(brushes, strict=True)
+        except Exception:
+            self._apply_brushes(previous)
+            raise
+        # Trajectories use the original poses, so re-opening a file is idempotent.
+        for k in self.edits.keys() - transforms.keys():
+            self.set(k, self.initial[k])
+        for k, transform in transforms.items():
+            self.set(k, transform)
+        self.brushes = brushes
+        return view
+
+    def save(self, parent, frame, camera=None, selected=None):
         out = Path(parent) / datetime.now().strftime("edit_%Y%m%d_%H%M%S_%f")
         state = dict(self.model)
         state["tensors"] = dict(state["tensors"], poses=self.poses, valid=self.visible)
@@ -201,26 +243,8 @@ class LiveScene:
         hidden = {key for key in self.ids if self.edits.get(key, self.initial[key]).hidden}
         set_visibility(state, self.timeline, hidden)
         save_composition(state, out)
-        write_json(
-            out / "changes.json",
-            {
-                "scene": state["scene"],
-                "frame": frame,
-                "static": static,
-                "actor_brushes": dynamic,
-                "changes": [
-                    {
-                        "id": k,
-                        "translation_m": list(t.offset),
-                        "yaw_deg": t.yaw,
-                        "hidden": t.hidden,
-                        "keyframes": list(t.keys),
-                    }
-                    for k, t in self.edits.items()
-                ],
-            },
-        )
-        export_layers(out, out / "layers", frame)
+        write_json(out / "changes.json", self.changes(frame, camera, selected))
+        export_layers(state, out / "layers", frame)
         return out
 
 
@@ -232,7 +256,8 @@ class Editor:
         import tkinter as tk
         from tkinter import ttk
 
-        self.root, self.scene, self.output = root, scene, output
+        self.root, self.scene, self.output = root, scene, Path(output)
+        self.saved = (dict(self.scene.edits), list(self.scene.brushes))
         self.frames = scene.model["frames"]
         self.playing = False
         self.pending = None
@@ -321,6 +346,8 @@ class Editor:
             self.muted,
         ).pack(side="left")
         button(header, "保存场景副本", self.save, True).pack(side="right")
+        button(header, "保存记录", self.save_log).pack(side="right", padx=8)
+        button(header, "打开记录", self.open_log).pack(side="right")
         button(header, "导出当前画面", self.snapshot).pack(side="right", padx=8)
 
         left = tk.Frame(root, bg=self.bg)
@@ -457,6 +484,8 @@ class Editor:
             row=2, column=0, columnspan=2, sticky="ew", padx=18, pady=(4, 8)
         )
         root.bind("<Control-s>", self.save)
+        root.bind("<Control-Shift-S>", self.save_log)
+        root.bind("<Control-o>", self.open_log)
         self.frame.trace_add("write", self.follow_frame)
         root.bind("<Control-z>", self.undo_brush)
         root.bind("<Left>", lambda e: self.step(-1))
@@ -815,6 +844,57 @@ class Editor:
             self.root.after_cancel(self._tick)
         return "break"
 
+    def save_log(self, *_):
+        from tkinter import messagebox
+
+        try:
+            path = self.scene.save_changes(self.output, self.frame.get(), self.camera.get(), self.track_id)
+        except (OSError, ValueError, RuntimeError) as exc:
+            messagebox.showerror("记录保存失败", str(exc), parent=self.root)
+        else:
+            self.saved = (dict(self.scene.edits), list(self.scene.brushes))
+            self.status.set(f"已保存编辑记录    {path}")
+            messagebox.showinfo(
+                "编辑记录已保存", f"在这份原始图层上打开记录可继续调整。\n{path}", parent=self.root
+            )
+        return "break"
+
+    def open_log(self, *_):
+        from tkinter import filedialog, messagebox
+
+        if self.playing:
+            self.toggle()
+        path = filedialog.askopenfilename(
+            title="打开相对于当前图层的编辑记录",
+            parent=self.root,
+            initialdir=self.output if self.output.is_dir() else self.scene.folder.parent,
+            filetypes=[("InstantDrive JSON", "*.json")],
+        )
+        if not path:
+            return "break"
+        if (self.scene.edits, self.scene.brushes) != self.saved and not messagebox.askyesno(
+            "替换编辑", "打开记录会替换当前未保存的调整。继续吗？", parent=self.root
+        ):
+            return "break"
+        try:
+            frame, camera, actor = self.scene.load_changes(path)
+        except (OSError, TypeError, ValueError, RuntimeError, KeyError, OverflowError) as exc:
+            messagebox.showerror("无法载入记录", str(exc), parent=self.root)
+            return "break"
+        self.saved = (dict(self.scene.edits), list(self.scene.brushes))
+        self.mode.set("all")
+        self.key_mode.set(False)
+        if actor is None:
+            actor = next(iter(self.scene.edits), self.track_id)
+        self.choice.current(self.scene.ids.index(actor))
+        if frame is not None:
+            self.frame.set(frame)
+        if camera is not None:
+            self.view.current(camera)
+            self.switch_camera()
+        self.select()
+        return "break"
+
     def save(self, *_):
         from tkinter import messagebox
 
@@ -823,7 +903,7 @@ class Editor:
         try:
             self.status.set("保存新的检查点和独立高斯层…")
             self.root.update_idletasks()
-            path = self.scene.save(self.output, self.frame.get())
+            path = self.scene.save(self.output, self.frame.get(), self.camera.get(), self.track_id)
         except (OSError, ValueError, RuntimeError) as exc:
             messagebox.showerror("保存失败", str(exc), parent=self.root)
         else:
@@ -866,6 +946,12 @@ def open_editor(args):
 
     scene = LiveScene(args.model)
     output = args.output or scene.folder.parent / "edits"
+    f, c, selected = scene.load_changes(args.changes) if args.changes else (None, None, None)
+    frame = args.frame if args.frame is not None else f
+    camera = args.camera if args.camera is not None else (c or 0)
+    actor = args.actor if args.actor is not None else selected
+    if actor is None:
+        actor = next(iter(scene.edits), None)
     root = tk.Tk()
-    Editor(root, scene, output, args.frame, args.camera, args.actor)
+    Editor(root, scene, output, frame, camera, actor)
     root.mainloop()

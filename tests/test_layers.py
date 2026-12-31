@@ -223,6 +223,62 @@ class Layers(unittest.TestCase):
             with self.subTest(invalid=invalid), self.assertRaises(ValueError):
                 compose_layers(self.layers, static_edits=invalid)
 
+    def test_saved_changes_view_and_brush_order(self):
+        from instantdrive.layers import read_changes
+        from instantdrive.static_edits import operation
+
+        first = dict(id=12, **operation((0, 0, 0), 1, hidden=True))
+        second = operation((0, 0, 0), 2, rgb_delta=(0.1, 0.2, 0.3))
+        doc = {
+            "scene": "007",
+            "frame": 3,
+            "camera": 4,
+            "selected": 12,
+            "static": [second],
+            "actor_brushes": [first],
+            "brush_order": "as",
+            "changes": [
+                {
+                    "id": 12,
+                    "translation_m": [2, 0, -1],
+                    "yaw_deg": 4,
+                    "hidden": False,
+                    "keyframes": [[0, 0, 0, 0, 0], [3, 1, 0, -1, 9]],
+                }
+            ],
+        }
+        path = self.root / "changes.json"
+        write_json(path, doc)
+        transforms, brushes, view = read_changes(self.original, path)
+        self.assertEqual(view, (3, 4, 12))
+        self.assertEqual(transforms[12].offset, (2, 0, -1))
+        self.assertEqual(transforms[12].keys[-1], (3, 1, 0, -1, 9))
+        self.assertEqual(brushes, [first, second])
+        orig = compose_layers(self.layers, changes=doc)["tensors"]
+        for k in ("frame", "camera", "selected", "brush_order"):
+            del doc[k]
+        legacy = compose_layers(self.layers, changes=doc)["tensors"]
+        for name, value in orig.items():
+            self.assertTrue(torch.equal(legacy[name], value), name)
+
+    def test_reject_ambiguous_edit_log(self):
+        from instantdrive.layers import read_changes
+
+        doc = {"scene": "007", "changes": []}
+        for key, value in (
+            ("camera", 5),
+            ("frame", 4),
+            ("selected", 9),
+            ("selected", True),
+            ("static", [{"id": 12}]),
+            ("brush_order", "as"),
+            ("actor_brushes", [{}]),
+            ("changes", [{}]),
+            ("scene", "066"),
+        ):
+            with self.subTest(key=key), self.assertRaises(ValueError):
+                read_changes(self.original, dict(doc, **{key: value}))
+
     def test_combined_changes(self):
         from instantdrive.static_edits import operation
 

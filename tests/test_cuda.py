@@ -357,6 +357,36 @@ class GPUIntegration(unittest.TestCase):
             self.assertFalse(live.brushes)
             self.assertTrue(torch.equal(live.renderer.params.dc.cpu(), model["tensors"]["dc"]))
 
+            # One small JSON should carry the view, transforms, keyframes, and ordered brushes.
+            from instantdrive.editor import Transform
+
+            live.set(key, Transform((0.4, -0.3, 0.2), 4, False, ((1, 0, 0, 0, -5), (4, 0, 0.5, 0, 12))))
+            other = live.ids[1]
+            live.set(other, Transform(hidden=True))
+            self.assertGreater(live.edit_points(change), 0)
+            static = operation([0, 0, 0], 100, rgb_delta=(0.05, -0.1, 0.25))
+            self.assertGreater(live.edit_points(static), 0)
+            view = live.render(2, 1).clone()
+            recipe = live.save_changes(Path(tmp) / "recipes", 2, 1, key)
+            self.assertEqual(list(recipe.parent.iterdir()), [recipe])
+            poses = live.poses.clone()
+            live.reset()
+            for _ in range(2):
+                self.assertEqual(live.load_changes(recipe), (2, 1, key))
+                self.assertTrue(torch.equal(view, live.render(2, 1)))
+                self.assertTrue(torch.equal(poses, live.poses))
+                self.assertFalse(live.visible[:, 1].any())
+            bad = json.loads(recipe.read_text())
+            bad["static"][0]["center_m"] = [50000] * 3
+            with self.assertRaises(ValueError):
+                live.load_changes(bad)
+            self.assertTrue(torch.equal(view, live.render(2, 1)))
+            self.assertEqual(live.undo_brush(), static)
+            self.assertEqual(live.undo_brush(), change)
+            self.assertEqual(live.load_changes({"scene": "007", "changes": []}), (None, None, None))
+            self.assertFalse(live.edits)
+            self.assertTrue(torch.equal(live.poses, model["tensors"]["poses"]))
+
     def test_speed_priority_layers(self):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp) / "007"

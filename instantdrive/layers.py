@@ -6,6 +6,7 @@ import json
 import os
 import tempfile
 import time
+from dataclasses import dataclass
 from pathlib import Path
 
 import numpy as np
@@ -289,6 +290,68 @@ def _moves(items, size):
     return changes
 
 
+@dataclass(frozen=True)
+class Transform:
+    offset: tuple[float, float, float] = (0.0, 0.0, 0.0)
+    yaw: float = 0.0
+    hidden: bool = False
+    keys: tuple[tuple[int, float, float, float, float], ...] = ()
+
+
+def read_changes(state, source):
+    """Parse the same edits for interactive playback and offline composition."""
+    doc = _read_json(Path(source)) if isinstance(source, (str, Path)) else source
+    if not isinstance(doc, dict) or doc.get("scene") != state["scene"]:
+        raise ValueError("Wrong scene in changes file")
+    frame = doc.get("frame")
+    if frame is not None and (type(frame) is not int or not 0 <= frame < state["frames"]):
+        raise ValueError("Saved frame outside scene")
+    camera = doc.get("camera")
+    if camera is not None and (type(camera) is not int or not 0 <= camera < len(state["cameras"])):
+        raise ValueError("Saved camera outside scene")
+    ids = {track["id"] for track in state["tracks"]}
+    selected = doc.get("selected")
+    if selected is not None and (type(selected) is not int or selected not in ids):
+        raise ValueError("Unknown selected actor")
+    static, local = doc.get("static", []), doc.get("actor_brushes", [])
+    if not all(isinstance(group, list) for group in (static, local, doc.get("changes"))):
+        raise ValueError("Expected a changes list and optional brush lists")
+    if any(not isinstance(e, dict) or "id" in e for e in static):
+        raise ValueError("Expected static brushes without an ID")
+    if any(not isinstance(e, dict) or type(e.get("id")) is not int or e["id"] not in ids for e in local):
+        raise ValueError("Expected a known integer actor ID for a local edit")
+    order = doc.get("brush_order", "s" * len(static) + "a" * len(local))
+    if (
+        not isinstance(order, str)
+        or len(order) != len(static) + len(local)
+        or order.count("s") != len(static)
+        or order.count("a") != len(local)
+    ):
+        raise ValueError("Invalid brush order")
+    streams = {"s": iter(static), "a": iter(local)}
+    brushes = [next(streams[k]) for k in order]
+    transforms = {}
+    for edit in doc["changes"]:
+        if not isinstance(edit, dict) or not {"id", "translation_m", "yaw_deg", "hidden"} <= edit.keys():
+            raise ValueError("Incomplete trajectory change")
+        k = edit["id"]
+        if type(k) is not int or k not in ids or k in transforms:
+            raise ValueError("Expected known and unique integer IDs")
+        delta = np.asarray(edit["translation_m"], dtype=np.float64)
+        theta = float(edit["yaw_deg"])
+        if delta.shape != (3,) or not np.isfinite(delta).all() or not np.isfinite(theta):
+            raise ValueError("Invalid transformation in changes file")
+        keys = edit.get("keyframes", [])
+        if not isinstance(keys, list):
+            raise TypeError("Expected a keyframe list")
+        if keys:
+            motion_curve(keys, state["frames"])
+        transforms[k] = Transform(
+            tuple(delta.tolist()), theta, _flag(edit["hidden"]), tuple(tuple(row) for row in keys)
+        )
+    return transforms, brushes, (frame, camera, selected)
+
+
 def compose_layers(
     path,
     *,
@@ -330,25 +393,13 @@ def compose_layers(
     if changes is not None:
         if static_edits is not None or move or yaw:
             raise ValueError("Use one editor changes file or individual transforms")
-        doc = _read_json(Path(changes)) if isinstance(changes, (str, Path)) else changes
-        if not isinstance(doc, dict) or doc.get("scene") != state["scene"]:
-            raise ValueError("Wrong scene in changes file")
+        transforms, brushes, _ = read_changes(state, changes)
         if not (dynamic_only or only):
-            static_edits = doc["static"]
-        point_edits = doc.get("actor_brushes", [])
-        for edit in doc["changes"]:
-            k = edit["id"]
-            if k not in ids or k in replay or type(k) is not int:
-                raise ValueError("Expected known and unique integer IDs")
-            delta = np.asarray(edit["translation_m"], dtype=np.float64)
-            theta = float(edit["yaw_deg"])
-            if delta.shape != (3,) or not np.isfinite(delta).all() or not np.isfinite(theta):
-                raise ValueError("Invalid transformation in changes file")
-            records[k]["enabled"] = not _flag(edit["hidden"])
-            keys = edit.get("keyframes", [])
-            if not isinstance(keys, list):
-                raise TypeError("Expected a keyframe list")
-            replay[k] = (delta, theta, keys)
+            static_edits = [e for e in brushes if "id" not in e]
+        point_edits = [e for e in brushes if "id" in e]
+        for k, transform in transforms.items():
+            records[k]["enabled"] = not transform.hidden
+            replay[k] = (np.asarray(transform.offset), transform.yaw, transform.keys)
     shifts, angles = _moves(move, 3), _moves(yaw, 1)
     missing = (set(hide) | set(only) | shifts.keys() | angles.keys()) - ids
     if missing:

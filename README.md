@@ -83,7 +83,7 @@ python -m instantdrive verify outputs/066_turbo
 python -m instantdrive edit outputs/066_turbo/layers --actor 52 --camera 0 --frame 0
 ```
 
-The desktop editor uses Tk, Pillow and the CUDA renderer. Pick a track to change its translation, heading or visibility. Add keyframes to animate local changes to its trajectory. Right-click to brush the static world. Switch to the selected-object view to brush only that actor in local coordinates. **Ctrl+S** saves a copy, a replayable changes file and a new editable layer directory. A vehicle can permanently obscure the background. Moving it may reveal missing or contaminated geometry.
+The desktop editor uses Tk, Pillow and the CUDA renderer. Pick a track to change its translation, heading or visibility. Add keyframes to animate local changes to its trajectory. Right-click to brush the static world. Switch to the selected-object view to brush only that actor in local coordinates. **Ctrl+S** saves a copy, a replayable changes file and a new editable layer directory. **Ctrl+Shift+S** saves only the JSON. To keep adjusting the same edit, open the original layers and press **Ctrl+O**, or use `edit <layers> --changes <json>`. A vehicle can permanently obscure the background. Moving it may reveal missing or contaminated geometry.
 
 For a headless workflow, export a previous checkpoint, move a vehicle and render a frame. Use a fresh path for each output. Track IDs vary by scene.
 

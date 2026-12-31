@@ -102,7 +102,7 @@ python -m instantdrive verify $Run
 python -m instantdrive edit "$Run\layers" --actor 52 --camera 0 --frame 0
 ```
 
-- 在“合成”视图左击目标编号，调整位置、朝向、可见性，或设置关键帧。右键可以移动、改色或隐藏静态区域。在“所选”视图中右键可单独编辑目标上的高斯。Ctrl+S 保存独立副本。
+- 在“合成”视图左击目标编号，调整位置、朝向、可见性，或设置关键帧。右键可以移动、改色或隐藏静态区域。在“所选”视图中右键可单独编辑目标上的高斯。Ctrl+S 保存独立副本。Ctrl+Shift+S 只保存操作记录。用同一份原始图层重新打开编辑器，按 Ctrl+O 恢复记录，也可在 `edit` 命令后加 `--changes <json>`。
 - `layers/static.ply` 是静态背景。`layers/actors/` 按真实 ID 保存局部高斯、轨迹和时变参数。`layers/dynamic.ply` 是单帧动态快照。保留 `layers.json` 和 `environment.pt` 用于重新合成与渲染。参见[分层编辑指南](docs/editing.zh-CN.md)。
 - 其他档位用 `--layers` 启用分层。只需检查点时用 `--no-layers`。`wall_with_layers_sec` 记录从命令初始化到分层写完的时间。使用 `--verify` 时也包含参考图生成，独立校验和视频导出另计。
 - `turbo960` 启动至少需要 5,100 MiB 可用显存。轨迹不超过 8 条且目标高斯少于 32,000 时采用静态场景的训练安排。此时若可用显存低于 5,500 MiB，会调低背景点数预算。所有 41,400 次更新保持原生 960 像素训练宽度，训练步数不按时间截断。它调整了高阶球谐和结构损失的更新频率，局部质量与 `quality8` 或服务器配置可能有差异。

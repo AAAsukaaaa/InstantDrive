@@ -33,6 +33,20 @@ python -m instantdrive export-layers outputs\old_run -o outputs\old_layers --fra
 6. 移动车辆后如果出现边缘拉丝，用“所选”视图右击出现拉丝的部位。放大选区，调节“单点尺度上限”。可先试 0.25 米，再逐渐缩小。它限制球内每个高斯三条主轴各自的标准差，中心和轨迹保持不变。小于上限的轴保持不变。0 表示关闭此次限制。过小会产生空洞，应用前检查多个帧和相机。静态层也可使用此功能。
 7. Ctrl+S 或“保存场景副本”将完整结果写入输入图层旁的 `edits/edit_日期_时间/`，内有 `model.pt`、`layers/` 和 `changes.json`。预览“所选”时保存也会保留其他物体。打开新副本可以继续编辑。操作记录相对于当次打开的图层，请在同一份输入上重放一次。原件保留。
 
+## 保存和恢复小型操作记录
+
+反复试改时，点击“保存记录”或按 Ctrl+Shift+S，编辑器只在输出目录下写入 `changes_日期_时间.json`，无需复制模型。它记录偏移与转向、关键帧、可见性、静态与动态笔刷顺序，以及当前相机、帧和选中 ID。点击“打开记录”或按 Ctrl+O 可继续调整。打开记录会替换当前的调整，重复打开同一份记录不会累加位移。Ctrl+Z 可按原顺序撤回笔刷。
+
+用原始输入图层打开操作记录，例如在 PowerShell 里执行以下命令。相机、帧或 ID 也可通过 `--camera`、`--frame`、`--actor` 在启动时指定。
+
+```powershell
+$Run = 'outputs\scene066'
+$Log = Get-ChildItem "$Run\edits\changes_*.json" | Sort-Object LastWriteTime -Descending | Select-Object -First 1
+python -m instantdrive edit "$Run\layers" --changes $Log.FullName
+```
+
+同一场景重新训练后高斯中心和顺序可能变化，尤其要保留笔刷记录对应的原始图层。场景 ID、时间范围和目标 ID 会检查，软件无法仅凭场景编号区分同一段数据的不同训练。Ctrl+S 生成的完整副本已经应用操作，继续编辑这个副本时直接打开它的 `layers` 即可。
+
 ## 无界面操作
 
 ```powershell
