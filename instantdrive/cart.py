@@ -176,7 +176,13 @@ class Cart:
             radii = np.array([7.0, 4.0]) * np.median(P[:, 2, 3] / np.linalg.norm(P[:, 0, :3], axis=1))
             frame = structure(centers, radii)
             self.n = len(frame)
-            if self.n >= self.count or not np.isfinite(frame).all() or abs(frame).max() > 0.8:
+            available = max(0, self.count - actors.tracks[item]["raw_points"])
+            if available < self.n:
+                raise ValueError(
+                    f"Cart {track} needs {self.n} interpolated points for geometry, found {available}. "
+                    "Use --cart-supervision silhouette to keep the LiDAR returns intact."
+                )
+            if not np.isfinite(frame).all() or abs(frame).max() > 0.8:
                 raise ValueError("Invalid cart anchor cloud")
             self.stats.update(
                 anchor_count=self.n,

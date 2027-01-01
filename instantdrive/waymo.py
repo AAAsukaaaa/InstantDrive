@@ -343,6 +343,25 @@ def accessory_support(pts, rgb):
     return np.vstack((pts, middle[keep])), np.vstack((rgb, c[keep]))
 
 
+def sample_track(pts, rgb, limit, seed, *, accessory_cap=None):
+    """Keep observed returns ahead of interpolated accessory samples."""
+    raw = len(pts)
+    preserve = 0
+    if accessory_cap is not None and raw < accessory_cap:
+        # The adaptive vehicle allocation was computed before interpolation.
+        # A sparse pushable may use the remainder of its profile cap. The
+        # scene-wide budget counts the final actor sizes before static seeding.
+        limit = accessory_cap
+        preserve = raw
+        pts, rgb = accessory_support(pts, rgb)
+    if len(pts) <= limit:
+        return pts, rgb
+    sample = np.random.default_rng(seed).choice(len(pts) - preserve, limit - preserve, replace=False)
+    if preserve:
+        sample = np.concatenate((np.arange(preserve), preserve + sample))
+    return pts[sample], rgb[sample]
+
+
 def allocate_vehicle_points(counts, cap):
     """Share the same overall rigid budget using observed returns per track."""
     if cap < 1 or any(n < 0 for n in counts.values()):
@@ -473,14 +492,11 @@ def prepare(a):
             pts = np.empty((0, 3), np.float32)
             rgb = np.empty((0, 3), np.uint8)
         raw_count = len(pts)
-        if o["kind"] == "Pushable" and getattr(a, "rigid_accessories", False):
-            pts, rgb = accessory_support(pts, rgb)
-        total = len(pts)
+        accessory = o["kind"] == "Pushable" and getattr(a, "rigid_accessories", False)
         limit = {"RigidNodes": a.vehicle_cap, "SMPLNodes": 4096, "DeformableNodes": a.deform_cap}[o["node"]]
-        limit = budgets.get(i, limit)
-        if total > limit:
-            choice = np.random.default_rng(a.seed + i).choice(total, limit, replace=False)
-            pts, rgb = pts[choice], rgb[choice]
+        pts, rgb = sample_track(
+            pts, rgb, budgets.get(i, limit), a.seed + i, accessory_cap=a.vehicle_cap if accessory else None
+        )
         np.savez(
             cache / f"track_{i}.npz",
             pts=pts,

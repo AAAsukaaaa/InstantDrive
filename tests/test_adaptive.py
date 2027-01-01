@@ -5,10 +5,33 @@ import torch
 
 from instantdrive.adaptive import expand, plan
 from instantdrive.nuscenes import category
-from instantdrive.waymo import accessory_support
+from instantdrive.waymo import accessory_support, sample_track
 
 
 class AdaptiveTests(unittest.TestCase):
+    def test_turbo_accessory_reserves_only_interpolated_slots(self):
+        rng = np.random.default_rng(40)
+        pts = rng.uniform(0, 0.35, (232, 3)).astype(np.float32)
+        rgb = rng.integers(0, 256, (len(pts), 3), dtype=np.uint8)
+        for cap in (250, 2848):
+            p, c = sample_track(pts, rgb, len(pts), 3, accessory_cap=cap)
+            self.assertLessEqual(len(p), cap)
+            self.assertEqual(len(c), len(p))
+            self.assertGreaterEqual(len(p), min(cap, len(pts) + 369))
+            np.testing.assert_array_equal(p[: len(pts)], pts)
+            np.testing.assert_array_equal(c[: len(pts)], rgb)
+            again, _ = sample_track(pts, rgb, len(pts), 3, accessory_cap=cap)
+            np.testing.assert_array_equal(again, p)
+
+    def test_unaugmented_vehicle_sampling_is_unchanged(self):
+        pts = np.arange(300, dtype=np.float32).reshape(-1, 3)
+        rgb = (pts % 256).astype(np.uint8)
+        ids = np.random.default_rng(9).choice(len(pts), 40, replace=False)
+        for cap in (None, 80):
+            p, c = sample_track(pts, rgb, 40, 9, accessory_cap=cap)
+            np.testing.assert_array_equal(p, pts[ids])
+            np.testing.assert_array_equal(c, rgb[ids])
+
     def test_nested_grids(self):
         rng = np.random.default_rng(17)
         for n, fps in [(2, 2), (3, 30), (11, 10), (33, 2), (159, 10), (400, 10)]:
