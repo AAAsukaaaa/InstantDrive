@@ -19,7 +19,7 @@ void bindDrive(Drive a) {
     setDriveForward(a); setDriveStep(a); setDriveBackward(a);
     requireCuda(cudaMemcpyToSymbol(ds,&a,sizeof(Drive)),"upload driving scene");
     if (!a.steps) {
-        refreshViews<<<(a.frames * 5 * a.actors + 127) / 128,128>>>();
+        refreshViews<<<(a.frames * a.cameras * a.actors + 127) / 128,128>>>();
         requireCuda(cudaGetLastError(),"refresh object camera matrices");
     }
 }
@@ -160,7 +160,7 @@ __device__ __forceinline__ float localContrast(float x,float y,unsigned mask) {
 // camera grids to fold paired row division and pixel normalization into
 // constants. Keep the generic path for user-supplied image sizes.
 template<bool REVERSE,bool DIRECT=false,int NATIVE_HEIGHT=0>
-__global__ void shade(int width,int height,Cameras cameras,const unsigned* __restrict__ states,
+__global__ void shade(int width,int height,Cameras cameras,const ContributorState* __restrict__ states,
                       __half* image,float gradientScale,const __half* foreground,PhotometricTarget loss) {
     const int W=NATIVE_HEIGHT ? 960 : width;
     const int H=NATIVE_HEIGHT ? NATIVE_HEIGHT : height;
@@ -184,7 +184,7 @@ __global__ void shade(int width,int height,Cameras cameras,const unsigned* __res
     __half* raw=reinterpret_cast<__half*>(ds.raw);
     __half* bg=reinterpret_cast<__half*>(ds.bgDot);
     if(valid) {
-        float T=__half2float(__ushort_as_half((unsigned short)(states[state]>>kContributorBits)))*kHalfColorInvScale;
+        float T=__half2float(contributorT(states[state]))*kHalfColorInvScale;
         T=fminf(T,1.f);
         const bool native=NATIVE_HEIGHT && k[4]==float(W) && k[5]==float(H);
         float px=native ? x+.5f : (x+.5f)*k[4]/W;
@@ -280,7 +280,7 @@ __device__ __forceinline__ float exclusive(float x,bool product) {
     return lane ? prev : (product?1.f:0.f);
 }
 
-__global__ void lidarGrad(int P,int W,int H,Cameras cameras,const unsigned* states,
+__global__ void lidarGrad(int P,int W,int H,Cameras cameras,const ContributorState* states,
                          const uint2* ranges,const uint32_t* ids,const Mean2DConicOpacity* splats,
                          Mean2DConicColorGrad* gradients,float* opacityGrad) {
     if(pair_overflow::overflowed()) return;
@@ -304,7 +304,7 @@ __global__ void lidarGrad(int P,int W,int H,Cameras cameras,const unsigned* stat
     int tile=(b*((H+7)/8)+y/8)*((W+15)/16)+x/16;
     int s=b*W*((H+1)&~1)+2*((y>>1)*W+x)+(y&1);
     uint2 range=ranges[tile];
-    int n=min(int(range.y-range.x),int(states[s]&kContributorMask));
+    int n=min(int(range.y-range.x),int(states[s].last));
     if(n<=0) return;
     float E=0.f,g=0.f;
     #pragma unroll 1
@@ -432,7 +432,7 @@ __global__ void tintStep(Cameras cams,int P,const unsigned* visible,const unsign
         g[b]={(clamped[index]&bit)?0.f:v.y,(clamped[index+stride]&bit)?0.f:v.z,
               (clamped[index+2*stride]&bit)?0.f:v.w};
         if(g[b].x!=0.f || g[b].y!=0.f || g[b].z!=0.f)
-            slot[b]=driveTintFrame(cams.uid(b)/5,weight[b]);
+            slot[b]=driveTintFrame(driveFrame(cams.uid(b)),weight[b]);
     }
     if(slot[0]<0 && slot[1]<0) return;
     #pragma unroll
@@ -507,7 +507,7 @@ __device__ void calibrate(int uid) {
 }
 __device__ void objectView(int uid,int id) {
     const float* view=ds.view+16*uid;
-    const float* obj=ds.object+((uid/5)*ds.actors+id)*16;
+    const float* obj=ds.object+((driveFrame(uid))*ds.actors+id)*16;
     float* target=ds.objectView+16*(uid*ds.actors+id);
     #pragma unroll
     for(int j=0;j<4;j++) {
@@ -519,7 +519,7 @@ __device__ void objectView(int uid,int id) {
 // Recreate the exact fused multiply-add order used at training time.
 __global__ void refreshViews() {
     int i = blockIdx.x * blockDim.x + threadIdx.x;
-    if (i < ds.frames * 5 * ds.actors)
+    if (i < ds.frames * ds.cameras * ds.actors)
         objectView(i / ds.actors, i % ds.actors);
 }
 // Fan the high-contention affine and pose adjoints out across 256 bins.
@@ -599,7 +599,7 @@ __global__ void poseStep(Cameras cameras) {
 void driveProbe(int frame,const float* xyz,int n,cudaStream_t stream) {
     if(frame<0 || frame>=host.frames || n<host.rigid)
         throw std::runtime_error("Motion probe out of range");
-    prepareMotion<<<host.chunks,128,0,stream>>>(Cameras{host.view+16*5*frame,{},1},
+    prepareMotion<<<host.chunks,128,0,stream>>>(Cameras{host.view+16*host.cameras*frame,{},1},
                                                reinterpret_cast<const float3*>(xyz));
     requireCuda(cudaGetLastError(),"actor motion probe");
 }
@@ -611,7 +611,7 @@ void driveMotion(int B,const float* xyz,const float* views,CameraImageIndices id
     launch_graph::launchOrRecord(stream,record,prepareMotion,dim3(host.chunks,B),dim3(128),0u,
         Cameras{views,ids,B},reinterpret_cast<const float3*>(xyz));
 }
-void driveComposite(int B,int W,int H,const float* views,CameraImageIndices ids,const uint32_t* states,
+void driveComposite(int B,int W,int H,const float* views,CameraImageIndices ids,const ContributorState* states,
                     void* color,cudaStream_t stream,launch_graph::List* record) {
     int padded=W*((H+1)&~1);
     if(padded>host.maxPixels || B>2 || B<1) throw std::runtime_error("Drive image scratch too small");
@@ -619,7 +619,7 @@ void driveComposite(int B,int W,int H,const float* views,CameraImageIndices ids,
         W,H,Cameras{views,ids,B},states,reinterpret_cast<__half*>(color),1.f,
         static_cast<const __half*>(nullptr),PhotometricTarget{});
 }
-void driveGradients(int B,int P,int W,int H,const float* views,CameraImageIndices ids,const uint32_t* states,
+void driveGradients(int B,int P,int W,int H,const float* views,CameraImageIndices ids,const ContributorState* states,
         const uint32_t* pixelGrad,const uint2* ranges,const uint32_t* pointList,const Mean2DConicOpacity* splats,
         float* grads,float* opacityGrad,const __half2* raw,PhotometricTarget direct,
         cudaStream_t stream,launch_graph::List* record) {

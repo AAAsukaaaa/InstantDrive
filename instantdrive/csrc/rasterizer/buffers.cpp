@@ -37,6 +37,7 @@ CudaRasterizer::ImageState CudaRasterizer::ImageState::fromChunk(
 	std::uintptr_t& cursor, size_t N, size_t num_tiles, bool single_camera)
 {
 	ImageState img{};
+	// Each training pixel holds a contributor index and the original FP16 exit T.
 	obtain(cursor, img.n_contrib, N, kChunkAlign);
 	obtain(cursor, img.ranges, num_tiles, kChunkAlign);
 	obtain(cursor, img.max_contrib, num_tiles, kChunkAlign);
@@ -63,7 +64,7 @@ size_t CudaRasterizer::requiredGeometryStateBytes(size_t Pflat)
 size_t CudaRasterizer::requiredImageStateBytes(int B, int height, int width)
 {
 	const size_t num_tiles = (size_t)horizontalTiles(width) * verticalTiles(height);
-	return imageStateBytes(contributorWords(B, width, height), B * num_tiles, B == 1);
+	return imageStateBytes(contributorSlots(B, width, height), B * num_tiles, B == 1);
 }
 
 CudaRasterizer::SampleState CudaRasterizer::SampleState::fromChunk(std::uintptr_t& cursor, size_t C)

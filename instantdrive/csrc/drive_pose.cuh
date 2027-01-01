@@ -8,7 +8,7 @@ __device__ __forceinline__ float3 driveWorld(float3 p, int idx, const float* v) 
     // After an edit the new projection may expose directions the model never
     // saw. Keep the trained SH viewing direction for the same frame. Training
     // still differentiates the live pose, and unedited inference is unchanged.
-    const float* m=(ds.steps ? ds.object : ds.refObject)+16*((int(v[11])/5)*ds.actors+ds.owner[idx]);
+    const float* m=(ds.steps ? ds.object : ds.refObject)+16*((driveFrame(int(v[11])))*ds.actors+ds.owner[idx]);
     return {m[0]*p.x+m[1]*p.y+m[2]*p.z+m[3],
             m[4]*p.x+m[5]*p.y+m[6]*p.z+m[7],
             m[8]*p.x+m[9]*p.y+m[10]*p.z+m[11]};
@@ -67,7 +67,7 @@ __device__ __forceinline__ void drivePoseGrad(int idx,int b,const float* view,fl
             int uniform=0;
             if(mask==0xffffffffu)
                 __match_all_sync(0xffffffffu,id,&uniform);
-            float* out=ds.actorState+32*((uid/5)*ds.actors+id)+18;
+            float* out=ds.actorState+32*((driveFrame(uid))*ds.actors+id)+18;
             float v[6]={g.x,g.y,g.z,spin.x,spin.y,spin.z};
             #pragma unroll
             for(int k=0;k<6;++k) {

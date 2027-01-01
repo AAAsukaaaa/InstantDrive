@@ -223,7 +223,7 @@ def config(steps, extra):
     add_training_arguments(p)
     # Upstream uses range(1, iterations). Report the number of completed updates.
     if steps < 1600:
-        raise ValueError("The Waymo schedule requires at least 1600 InstantGS updates")
+        raise ValueError("The camera schedule requires at least 1600 InstantGS updates")
     base = [
         "--iterations",
         str(steps + 1),

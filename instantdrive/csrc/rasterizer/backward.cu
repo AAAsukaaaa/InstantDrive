@@ -260,24 +260,6 @@ __device__ __forceinline__ uint32_t claimWork(const BACKWARD::BucketQueue& queue
 constexpr int kCopyPasses = (1 << kMaxBucketShift) / 32;
 static_assert(kCopyPasses * 32 == (1 << kMaxBucketShift), "the slot copy covers every slot of the largest bucket");
 
-__device__ __forceinline__ void loadLanePixelStates(const int x, const int y_base, const int W, const int H,
-	const uint32_t* __restrict__ n_contrib, const uint32_t state_base, int (&last)[4], __half (&exit_T)[4])
-{
-	const uint2* const pairs = reinterpret_cast<const uint2*>(n_contrib + state_base);
-	#pragma unroll
-	for (int p = 0; p < 2; ++p)
-	{
-		const int y = y_base + 2 * p;
-		uint2 words = make_uint2(0u, 0u);
-		if (x < W && y < H)
-			words = pairs[(uint32_t)((y >> 1) * W + x)];
-		last[2 * p] = (int)(words.x & kContributorMask);
-		last[2 * p + 1] = y + 1 < H ? (int)(words.y & kContributorMask) : 0;
-		exit_T[2 * p] = __ushort_as_half((unsigned short)(words.x >> kContributorBits));
-		exit_T[2 * p + 1] = __ushort_as_half((unsigned short)(words.y >> kContributorBits));
-	}
-}
-
 struct PowerForwardDifference
 {
 	float first_power, first_difference;
@@ -368,7 +350,7 @@ renderCUDA(const BACKWARD::BucketQueue queue, const uint2* __restrict__ ranges, 
 	int W, int H, const TileGrid tiles, const uint32_t* __restrict__ per_tile_bucket_offset,
 	const uint32_t* __restrict__ bucket_to_tile, const uint2* __restrict__ sampled_T_ar,
 	const Mean2DConicOpacity* __restrict__ means2D_conic_opacity, const RGBOpacity* __restrict__ rgb_opacity,
-	const uint32_t* __restrict__ n_contrib, const uint32_t* __restrict__ max_contrib,
+	const ContributorState* __restrict__ n_contrib, const uint32_t* __restrict__ max_contrib,
 	const __half2* __restrict__ out_color, const uint32_t* __restrict__ dL_dpixels_px2,
 	Mean2DConicColorGrad* __restrict__ dL_dmean2D_conic_color, float2* __restrict__ dL_dmean2D_abs,
 	float* __restrict__ dL_dopacity, float* __restrict__ cov2D_depth, const int gaussians_per_camera,
@@ -833,7 +815,7 @@ cudaError_t BACKWARD::queryBucketOccupancy(int B, RenderVariant variant, int shi
 void BACKWARD::render(int B, const uint2* ranges, const uint32_t* point_list,
 	int W, int H, const BucketQueue& buckets, int max_shift, int gaussians_per_camera,
 	const uint32_t* per_tile_bucket_offset, const uint32_t* bucket_to_tile, const uint2* sampled_T_ar,
-	const Mean2DConicOpacity* means2D_conic_opacity, const RGBOpacity* rgb_opacity, const uint32_t* n_contrib,
+	const Mean2DConicOpacity* means2D_conic_opacity, const RGBOpacity* rgb_opacity, const ContributorState* n_contrib,
 	const uint32_t* max_contrib, const __half2* out_color, const uint32_t* dL_dpixels_px2,
 	Mean2DConicColorGrad* dL_dmean2D_conic_color, float2* dL_dmean2D_abs, float* dL_dopacity, float* cov2D_depth,
 	const RenderVariant variant, int resident_blocks, uint32_t freq_transmittance_gate,

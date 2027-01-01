@@ -3,6 +3,7 @@
 
 #include <cstddef>
 #include <cuda_runtime.h>
+#include "rasterizer/contributor.h"
 #include "common/cuda.h"
 #include "common/radix_sort.h"
 #include "rasterizer/rasterizer.h"
@@ -126,7 +127,7 @@ namespace FORWARD
 	void render(const dim3 grid, dim3 block, Variant variant, const TileSplit& tile_split, const uint2* ranges,
 		const uint32_t* point_list, const uint32_t* per_tile_bucket_offset, uint32_t* bucket_to_tile,
 		uint2* sampled_T_ar, int W, int H, const Mean2DConicOpacity* means2D_conic_opacity,
-		const RGBOpacity* rgb_opacity, uint32_t* n_contrib, uint32_t* max_contrib, const float* bg_color,
+		const RGBOpacity* rgb_opacity, ContributorState* n_contrib, uint32_t* max_contrib, const float* bg_color,
 		void* out_color, const TileOrderTable& tile_order, cudaStream_t stream,
 			launch_graph::List* record);
 
@@ -174,7 +175,7 @@ namespace BACKWARD
 	void render(int B, const uint2* ranges, const uint32_t* point_list,
 		int W, int H, const BucketQueue& buckets, int max_shift, int gaussians_per_camera,
 		const uint32_t* per_tile_bucket_offset, const uint32_t* bucket_to_tile, const uint2* sampled_T_ar,
-		const Mean2DConicOpacity* means2D_conic_opacity, const RGBOpacity* rgb_opacity, const uint32_t* n_contrib,
+		const Mean2DConicOpacity* means2D_conic_opacity, const RGBOpacity* rgb_opacity, const ContributorState* n_contrib,
 		const uint32_t* max_contrib, const __half2* out_color, const uint32_t* dL_dpixels_px2,
 		Mean2DConicColorGrad* dL_dmean2D_conic_color, float2* dL_dmean2D_abs, float* dL_dopacity, float* cov2D_depth,
 		RenderVariant variant, int resident_blocks, uint32_t freq_transmittance_gate,

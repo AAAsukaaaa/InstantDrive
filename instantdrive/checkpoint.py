@@ -59,6 +59,8 @@ def snapshot(path, meta, scene, views, actors, compact_box_mult, *, retained=Non
     state = {
         "format": FORMAT,
         "scene": meta["source"],
+        "dataset": meta.get("dataset", "waymo"),
+        "fps": meta.get("fps", 10.0),
         "frames": meta["frames"],
         "cameras": meta["cameras"],
         "sh_degree": int(g.active_sh_degree),
@@ -95,7 +97,7 @@ def validate(state):
     a, c, f, h, car_points, _chunks, knots, axes = state["dimensions"]
     offsets = state["offsets"]
     m = state["frames"]
-    v = m * 5
+    v = m * len(state["cameras"])
     size = t["sky"].shape[1]
     if (
         not 0 < m <= 10000
@@ -111,7 +113,8 @@ def validate(state):
         or any(y - x != 6890 for x, y in zip(offsets[c + f :], offsets[c + f + 1 :]))
         or not 0 < size <= 4096
         or not 0 <= state["sh_degree"] <= 3
-        or len(state["cameras"]) != 5
+        or len(state["cameras"]) not in (5, 6)
+        or not 0 < state.get("fps", 10.0) <= 1000
     ):
         raise ValueError("Invalid checkpoint dimensions")
     shapes = {
@@ -201,6 +204,7 @@ class Renderer:
 
             self.reference_root = resolve_scene(evaluate, state["scene"])
         self.frames = m = state["frames"]
+        self.num_cameras = nc = len(state["cameras"])
         self.shapes = output_shapes(state["cameras"], width, self.reference_root)
         t = {k: value.cuda() for k, value in cpu.items()}
         self.params = GaussianParameters(
@@ -227,14 +231,14 @@ class Renderer:
         self.view, self.center = t["view"], t["center"]
         if offset:
             # Translate the full rig along the original front-camera right axis.
-            direction = t["reference"][::5, :3, 0].repeat_interleave(5, dim=0)
+            direction = t["reference"][::nc, :3, 0].repeat_interleave(self.num_cameras, dim=0)
             self.center.add_(direction * float(offset))
             self.view[:, 3, :3] = -(self.center[:, None, :] @ self.view[:, :3, :3]).squeeze(1)
         # bind_actors regenerates all 3x4 view matrices with the same
         # CUDA arithmetic as the last camera and pose updates.
-        objview = torch.empty((5 * m, a, 4, 4), device="cuda")
+        objview = torch.empty((nc * m, a, 4, 4), device="cuda")
         objview[:, :, :3, 3] = self.view[:, None, :3, 3]
-        objview[:, :, 3, 3] = t["valid"].repeat_interleave(5, dim=0)
+        objview[:, :, 3, 3] = t["valid"].repeat_interleave(self.num_cameras, dim=0)
         self.axes = torch.cat(
             (self.view[:, :3, :3].transpose(1, 2).flatten(1), self.view[:, :2, 3]), 1
         ).contiguous()
@@ -245,7 +249,7 @@ class Renderer:
         def integer(*shape):
             return buf(*shape, dtype=torch.int32)
 
-        v = 5 * m
+        v = nc * m
         pix = max(w * h for w, h in self.shapes)
         cap = len(t["xyz"]) + 1
         variables = torch.nn.functional.pad(t["affine"], (0, 12))
@@ -315,6 +319,8 @@ class Renderer:
             1,
             0,
             0,
+            0,  # static bounds are disabled for rendering
+            nc,
         ]
         self._drive_render = [0.0] * 11 + [
             1.0,
@@ -334,7 +340,7 @@ class Renderer:
         if poses.shape != self._poses.shape or valid.shape != poses.shape[:2]:
             raise ValueError("Mismatched pose or visibility dimensions")
         self._poses.copy_(poses)
-        self._objview[:, :, 3, 3].copy_(valid.repeat_interleave(5, dim=0))
+        self._objview[:, :, 3, 3].copy_(valid.repeat_interleave(self.num_cameras, dim=0))
         if objects_only != self._objects_only:
             if objects_only:
                 n = self.info["offsets"][-1]
@@ -356,11 +362,11 @@ class Renderer:
     def render(self, frame, camera):
         from .engine import Camera
 
-        if not (0 <= frame < self.frames and 0 <= camera < 5):
+        if not (0 <= frame < self.frames and 0 <= camera < self.num_cameras):
             raise IndexError((frame, camera))
         c = self.info["cameras"][camera]
         w, h = self.shapes[camera]
-        uid = frame * 5 + camera
+        uid = frame * self.num_cameras + camera
         cam = Camera(
             uid,
             h,

@@ -1,4 +1,4 @@
-"""Five-camera profiles. All profiles use all timestamps and all cameras."""
+"""Multi-camera profiles. All profiles use all timestamps and all cameras."""
 
 import os
 import subprocess
@@ -433,7 +433,7 @@ def configure(args):
             settings[name] = getattr(args, name)
     settings["workers"] = max(1, min(settings["workers"], os.cpu_count() or 1))
     if settings["steps"] < 1600:
-        raise ValueError("--steps must be at least 1600 to cover the five-camera schedule")
+        raise ValueError("--steps must be at least 1600 to cover the camera schedule")
     settings["scale"] = settings["width"] / 1920
     vars(args).update(settings)
     args.profile = selected

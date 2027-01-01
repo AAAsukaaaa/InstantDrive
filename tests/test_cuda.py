@@ -13,7 +13,7 @@ import numpy as np
 from PIL import Image
 
 
-def make_fixture(root):
+def make_fixture(root, *, surround=False):
     for name in (
         "ego_pose",
         "intrinsics",
@@ -41,10 +41,18 @@ def make_fixture(root):
             },
         }
     (root / "instances/instances_info.json").write_text(json.dumps(tracks), encoding="utf-8")
+    camera_count = 6 if surround else 5
+    sensor_poses = np.empty((frames, camera_count, 4, 4))
+    lidar_count = 0
     wall = rng.uniform([23, -16, -9], [25, 16, 9], (15000, 3))
-    for camera in range(5):
+    for camera in range(camera_count):
         extrinsic = np.eye(4)
         extrinsic[1, 3] = (camera - 2) * 0.08
+        if surround:
+            from instantdrive.waymo import OPENCV_TO_WAYMO
+
+            sensor_poses[:, camera] = extrinsic @ OPENCV_TO_WAYMO
+            sensor_poses[:, camera, 0, 3] += np.arange(frames) * 0.01
         np.savetxt(root / "extrinsics" / f"{camera}.txt", extrinsic)
         np.savetxt(root / "intrinsics" / f"{camera}.txt", [460, 460, 384, 256, 0, 0, 0, 0, 0])
     for t in range(frames):
@@ -58,11 +66,14 @@ def make_fixture(root):
         lidar = np.zeros((len(points), 14), np.float32)
         lidar[:, 3:6] = points
         name = root / "lidar" / f"{t:03d}.bin"
-        if t % 2:
+        if surround:
+            np.save(name.with_suffix(".npy"), lidar[:, 3:6])
+            lidar_count += len(lidar)
+        elif t % 2:
             name.with_suffix(".bin.gz").write_bytes(gzip.compress(lidar.tobytes()))
         else:
             lidar.tofile(name)
-        for camera in range(5):
+        for camera in range(camera_count):
             rgb = np.full((512, 768, 3), 100, np.uint8)
             rgb[:86] = [128, 175, 221]
             rgb[:, ::16] += 16
@@ -77,6 +88,17 @@ def make_fixture(root):
             Image.fromarray(rgb).save(root / "images" / (base + ".jpg"))
             Image.fromarray(dyn).save(root / "dynamic_masks" / "all" / (base + ".png"))
             Image.fromarray(sky).save(root / "sky_masks" / (base + ".png"))
+    if surround:
+        np.save(root / "camera_poses.npy", sensor_poses)
+        meta = {
+            "dataset": "nuscenes",
+            "fps": 2,
+            "lidar_format": "ego_xyz_f32",
+            "frames": frames,
+            "images": frames * camera_count,
+            "lidar_points": lidar_count,
+        }
+        (root / "input_validation.json").write_text(json.dumps(meta))
 
 
 @unittest.skipUnless(
@@ -146,6 +168,67 @@ class GPUIntegration(unittest.TestCase):
 
             self.assertEqual(read_scene("created"), read_scene("hit"))
             self.assertEqual(len(list(cache.iterdir())), 1)
+
+    def test_surround_cache_reload_and_edit(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            parent = Path(tmp)
+            root = parent / "scene-0061"
+            make_fixture(root, surround=True)
+            cli = [sys.executable, "-m", "instantdrive"]
+            for mode in ("created", "hit"):
+                run = parent / mode
+                subprocess.run(
+                    [
+                        *cli,
+                        "train",
+                        "--data",
+                        str(parent),
+                        "--scene",
+                        root.name,
+                        "--input-cache",
+                        str(parent / "cache"),
+                        "--profile",
+                        "compact",
+                        "--steps",
+                        "1600",
+                        "--verify",
+                        "--layers",
+                        "-o",
+                        str(run),
+                    ],
+                    check=True,
+                )
+                report = json.loads((run / "train.json").read_text())
+                self.assertEqual(report["input_cache"], mode)
+                self.assertEqual(report["updates_verified"], 1600)
+                self.assertEqual(report["camera_count"], 6)
+                self.assertEqual(report["distinct_views"], 48)
+                self.assertEqual(report["finite_faults"], 0)
+                subprocess.run([*cli, "verify", str(run)], check=True)
+                self.assertEqual(json.loads((run / "verify.json").read_text())["views"], 18)
+            subprocess.run(
+                [
+                    *cli,
+                    "render",
+                    str(run / "layers"),
+                    "--camera",
+                    "5",
+                    "--frames",
+                    "0",
+                    "7",
+                    "--hide",
+                    "0",
+                    "--images",
+                    "--no-video",
+                    "-o",
+                    str(parent / "rear"),
+                ],
+                check=True,
+            )
+            check = json.loads((parent / "rear/render.json").read_text())
+            self.assertEqual(check["cameras"]["5"]["count"], 2)
+            self.assertEqual(check["fps"], 2)
+            self.assertEqual(check["cameras"]["5"]["width"], 480)
 
     def test_projection_and_depth_order(self):
         from instantdrive.build import load

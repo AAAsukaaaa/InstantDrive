@@ -1,4 +1,4 @@
-"""Five-camera targets and the shared device state for a joint update."""
+"""Multi-camera targets and the shared device state for a joint update."""
 
 import random
 
@@ -49,15 +49,16 @@ class Views(CameraSet):
     def __init__(self, args, meta, schedule, actors, cameras, targets=None):
         n = meta["frames"]
         cams = meta["cameras"]
-        if [c["id"] for c in cams] != list(range(5)):
-            raise ValueError("Expected contiguous Waymo cam ids 0..4")
-        count = n * 5
+        self.num_cameras = nc = len(cams)
+        if nc not in (5, 6) or len(cameras) != nc or [c["id"] for c in cams] != list(range(nc)):
+            raise ValueError("Expected five or six contiguous camera IDs")
+        count = n * nc
         self.frames = n
         self.rigid_count = actors.count
         self.extra_every = args.extra_every
         self.edge_every = args.edge_every
         self.side_every = args.side_every
-        poses = np.stack([cameras[c].cam_to_worlds.numpy() for c in range(5)], axis=1).reshape(-1, 4, 4)
+        poses = np.stack([cameras[c].cam_to_worlds.numpy() for c in range(nc)], axis=1).reshape(-1, 4, 4)
         rotations = poses[:, :3, :3].astype(np.float64)
         translations = -(rotations.transpose(0, 2, 1) @ poses[:, :3, 3:4])[:, :, 0]
         self.stacked_transforms, transforms = camera_upload.upload_camera_transforms(
@@ -92,7 +93,7 @@ class Views(CameraSet):
         for j, c in enumerate(cams):
             h, w, K = c["height"], c["width"], c["K"]
             source = cameras[j]
-            Kinfo[j::5, :6] = torch.tensor(
+            Kinfo[j::nc, :6] = torch.tensor(
                 [1.0 / K[0][0], 1.0 / K[1][1], K[0][2], K[1][2], w, h], device="cuda"
             )
             for li, shape, offset, samples in _rgb_stacks(source.rgb, scales, args.pack_rgb, args.verify):
@@ -103,7 +104,7 @@ class Views(CameraSet):
                     if args.verify:
                         self.checked_frames += len(samples)
                 for i in range(len(samples)):
-                    uid = (offset + i) * 5 + j
+                    uid = (offset + i) * nc + j
                     view, pos, _ = transforms[uid]
                     self.resolution_cameras[li][uid] = Camera(
                         uid,
@@ -127,7 +128,9 @@ class Views(CameraSet):
         # Spread the first few hundred views over the entire trajectory.
         # Include both endpoints before the first structural pruning event.
         if args.stratified:
-            first = [int(t) * 5 + j for t in np.linspace(0, n - 1, min(36, n), dtype=int) for j in range(5)]
+            first = [
+                int(t) * nc + j for t in np.linspace(0, n - 1, min(36, n), dtype=int) for j in range(nc)
+            ]
             remaining = set(first)
             order = first + [k for k in order if k not in remaining]
         self.resolution_cameras = [[level[k] for k in order] for level in self.resolution_cameras]
@@ -138,9 +141,9 @@ class Views(CameraSet):
         self.obj = actors.poses
         hv = stack.transpose(1, 2).clone()
         hv[:, 3, :3] = 0
-        objview = (hv[:, None] @ self.obj.repeat_interleave(5, dim=0)).transpose(2, 3).contiguous()
+        objview = (hv[:, None] @ self.obj.repeat_interleave(nc, dim=0)).transpose(2, 3).contiguous()
         objview[:, :, :3, 3] = stack[:, None, :3, 3]
-        objview[:, :, 3, 3] = self.active.repeat_interleave(5, dim=0).float()
+        objview[:, :, 3, 3] = self.active.repeat_interleave(nc, dim=0).float()
         self.variables = torch.zeros((count, 24), device="cuda")
         self.settings = Kinfo
         self.object_views = objview
@@ -214,6 +217,7 @@ class Views(CameraSet):
                 args.separate_until,
                 args.mix_every,
                 args.static_bounds,
+                nc,
             ],
             [
                 args.depth_weight,
@@ -250,9 +254,14 @@ class Views(CameraSet):
         edges = [
             i
             for i, c in enumerate(selected)
-            if min(c.uid // 5, self.frames - 1 - c.uid // 5) < 6 and c.resolution_key == shapes[c.uid]
+            if min(c.uid // self.num_cameras, self.frames - 1 - c.uid // self.num_cameras) < 6
+            and c.resolution_key == shapes[c.uid]
         ]
-        side = [i for i, c in enumerate(selected) if c.uid % 5 >= 2 and c.resolution_key == shapes[c.uid]]
+        side = [
+            i
+            for i, c in enumerate(selected)
+            if c.uid % self.num_cameras >= 2 and c.resolution_key == shapes[c.uid]
+        ]
         native_counts = np.zeros_like(self.counts)
         for step, batch in batches:
             if (
@@ -283,7 +292,7 @@ class Views(CameraSet):
                 if camera.resolution_key == shapes[camera.uid]:
                     native_counts[camera.uid] += 1
         if self.counts.min() == 0:
-            raise RuntimeError("Not all five-camera images were sampled")
+            raise RuntimeError("Not all camera images were sampled")
         self.coverage = {
             "full_views": int(native_counts.sum()),
             "warmup_views": int((self.counts - native_counts).sum()),

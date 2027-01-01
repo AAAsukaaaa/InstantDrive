@@ -321,10 +321,10 @@ static CudaRasterizer::Rasterizer::ForwardResult forwardImpl(
 	auto chunkptr = reinterpret_cast<std::uintptr_t>(buffers.geometry(chunk_size));
 	GeometryState geomState = GeometryState::fromChunk(chunkptr, Pflat);
 
-	const size_t contributor_words = CudaRasterizer::contributorWords(B, image.width, image.height);
-	size_t img_chunk_size = CudaRasterizer::imageStateBytes(contributor_words, total_tiles, B == 1);
+	const size_t contributor_slots = CudaRasterizer::contributorSlots(B, image.width, image.height);
+	size_t img_chunk_size = CudaRasterizer::imageStateBytes(contributor_slots, total_tiles, B == 1);
 	auto img_chunkptr = reinterpret_cast<std::uintptr_t>(buffers.image(img_chunk_size));
-	ImageState imgState = ImageState::fromChunk(img_chunkptr, contributor_words, total_tiles, B == 1);
+	ImageState imgState = ImageState::fromChunk(img_chunkptr, contributor_slots, total_tiles, B == 1);
 
 	if (!RENDER && training_sequence >= 0)
 		throwIfOverflowed(training_sequence - 2, stream);
@@ -575,7 +575,7 @@ void CudaRasterizer::Rasterizer::backward(const Cameras& cams, const GaussianInp
 	BinningState binningState = BinningState::fromChunk(binning_cursor, sort_capacity);
 	const int total_tiles = B * horizontalTiles(image.width) * verticalTiles(image.height);
 	ImageState imgState = ImageState::fromChunk(
-		image_cursor, CudaRasterizer::contributorWords(B, image.width, image.height), total_tiles, B == 1);
+		image_cursor, CudaRasterizer::contributorSlots(B, image.width, image.height), total_tiles, B == 1);
 	const unsigned int bucket_cap = bucketWordCap(bucket_word);
 	const int max_shift = FORWARD::bucketWordShift(bucket_word);
 	SampleState sampleState = SampleState::fromChunk(sample_cursor, (size_t)bucket_cap);

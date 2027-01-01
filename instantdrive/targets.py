@@ -34,7 +34,7 @@ class Targets:
         n = meta["frames"]
         sky = sky_color(cameras)
         maxpix = capacity(meta["cameras"])
-        rows = [cameras[j].ray_sets[t] for t in range(n) for j in range(5)]
+        rows = [cameras[j].ray_sets[t] for t in range(n) for j in range(len(cameras))]
         index = np.asarray([(d, len(r) - d, int(active)) for r, d, active in rows], dtype=np.int32)
         sizes = index[:, :2].sum(axis=1, dtype=np.int64)
         count = len(rows)
@@ -62,7 +62,7 @@ class Targets:
         return obj
 
     def validate(self, meta):
-        n = meta["frames"] * 5
+        n = meta["frames"] * len(meta["cameras"])
         maxpix = capacity(meta["cameras"])
         if self.sky.shape != (3,) or self.sky.dtype != np.float32 or not np.isfinite(self.sky).all():
             raise ValueError("Invalid cached initial sky color")

@@ -91,8 +91,8 @@ def _coverage(renderer, t, frame, camera, actor, K, trace):
     seen = np.zeros(len(my), np.int32)
     reject = None
     for i in samples:
-        v0 = t["view"][i * 5 + camera].numpy()
-        cp = t["center"][i * 5 + camera].numpy()
+        v0 = t["view"][i * renderer.num_cameras + camera].numpy()
+        cp = t["center"][i * renderer.num_cameras + camera].numpy()
         uv = ((coords - cp) @ v0[:3, :3]) @ K.T
         z = uv[:, 2]
         u, v = np.floor(uv[:, :2] / np.maximum(0.01, z[:, None])).astype(int).T
@@ -285,6 +285,8 @@ def estimate(args):
         else load_model(path)
     )
     frame, camera = args.frame, args.camera
+    if not 0 <= camera < len(state["cameras"]):
+        raise ValueError("Selected camera is outside this scene")
     if not 0 <= frame < state["frames"]:
         raise ValueError("Frame outside scene")
     ids = [row["id"] for row in state["tracks"]]
@@ -296,7 +298,7 @@ def estimate(args):
         raise ValueError("Select a visible vehicle before moving or hiding it")
     if "appearance_poses" in t and not torch.equal(t["appearance_poses"][:, j], t["poses"][:, j]):
         raise ValueError("Run the estimate on the original vehicle trajectory")
-    uid = frame * 5 + camera
+    uid = frame * len(state["cameras"]) + camera
     K = np.asarray(state["cameras"][camera]["K"])
     center = t["center"][uid].numpy()
     view = t["view"][uid, :3, :3].numpy()

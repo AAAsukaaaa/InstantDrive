@@ -4,8 +4,8 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "instantdrive"
-version = "0.2.0"
-description = "Joint CUDA reconstruction of five-camera driving scenes with dynamic 3D Gaussians"
+version = "0.3.0"
+description = "Joint CUDA reconstruction of Waymo and nuScenes driving scenes with dynamic 3D Gaussians"
 readme = "README.md"
 requires-python = ">=3.10,<3.13"
 license = {file = "LICENSE"}
@@ -23,6 +23,7 @@ dependencies = [
 ]
 
 [project.optional-dependencies]
+waymo = ["protobuf>=4.25,<7", "google-crc32c>=1.5,<2"]
 gzip = ["isal>=1.7,<2"]
 
 [project.urls]

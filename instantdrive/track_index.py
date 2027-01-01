@@ -13,7 +13,7 @@ def candidate_views(state, poses, active, *, per_camera=1):
     for c, camera in enumerate(state["cameras"]):
         if "K" not in camera:
             continue
-        view = state["tensors"]["view"][c::5].numpy()
+        view = state["tensors"]["view"][c :: len(state["cameras"])].numpy()
         xyz = np.einsum("ni,nij->nj", points, view[:, :3, :3]) + view[:, 3, :3]
         k = np.asarray(camera["K"])
         uvz = xyz @ k.T

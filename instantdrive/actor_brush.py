@@ -51,7 +51,7 @@ def pick_actor(renderer, track_id, frame, camera, x, y):
         return None
     start, end, _ = actor_range(renderer.info, track_id)
     params = renderer.params
-    uid = frame * 5 + camera
+    uid = frame * renderer.num_cameras + camera
     dc = params.dc[start:end, 0]
     # Packed SH spans 32 points per block. Restore the shared boundary blocks.
     raw = params.sh_rest.as_strided(((len(params.xyz) + 31) // 32 * 32, 47), (47, 1))

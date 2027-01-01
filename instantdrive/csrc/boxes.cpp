@@ -150,8 +150,9 @@ void bindBoxes(py::module_& m) {
     // Byte offsets are absolute and aligned with each view's own raster, so side
     // cameras do not need pixel padding to the height of the front cameras.
     m.def("pack_masks", [](py::list images, int max_pixels) {
-        if (images.size() != 5 || max_pixels < 1 || max_pixels > INT32_MAX-63)
-            throw py::value_error("Expected five camera arrays and a positive pixel capacity");
+        const int nc = int(images.size());
+        if ((nc != 5 && nc != 6) || max_pixels < 1 || max_pixels > INT32_MAX-63)
+            throw py::value_error("Expected five or six camera arrays and a positive pixel capacity");
         std::vector<Bytes> stacks;
         for (auto item : images) {
             auto arr = py::cast<Bytes>(item);
@@ -161,11 +162,11 @@ void bindBoxes(py::module_& m) {
                 throw py::value_error("Invalid [frames,height,width] label stack");
             stacks.push_back(arr);
         }
-        if (stacks[0].shape(0)>INT32_MAX/5)
+        if (stacks[0].shape(0)>INT32_MAX/nc)
             throw py::value_error("Too many camera frames");
         const int frames = int(stacks[0].shape(0));
         const int blocks = (max_pixels + 63) / 64;
-        const int64_t entries = int64_t(blocks) * 5 * frames;
+        const int64_t entries = int64_t(blocks) * nc * frames;
         if (entries > INT32_MAX / 36)
             throw py::value_error("Label table exceeds device indexing range");
         std::vector<int32_t> index(entries,-16);
@@ -173,12 +174,12 @@ void bindBoxes(py::module_& m) {
         const int base = int(entries)*4;
         {
             py::gil_scoped_release release;
-            for (int j=0; j<5; ++j) {
+            for (int j=0; j<nc; ++j) {
                 const auto& arr = stacks[j];
                 const int pixels = int(arr.shape(1)*arr.shape(2));
                 for (int t=0; t<frames; ++t) {
                     const auto* src=arr.data()+int64_t(t)*pixels;
-                    auto* row=index.data()+(t*5+j)*blocks;
+                    auto* row=index.data()+(t*nc+j)*blocks;
                     for (int start=0; start<pixels; start+=64) {
                         const int n=std::min(64,pixels-start);
                         const auto* x=src+start;

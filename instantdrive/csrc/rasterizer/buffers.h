@@ -35,7 +35,7 @@ namespace CudaRasterizer
 		uint32_t* max_contrib;
 
 		uint2* ranges;
-		uint32_t* n_contrib;
+		ContributorState* n_contrib;
 
 		uint32_t* tile_order;
 
@@ -83,7 +83,7 @@ namespace CudaRasterizer
 	}
 	size_t imageStateBytes(size_t N, size_t num_tiles, bool single_camera);
 
-	inline size_t contributorWords(int B, int width, int height)
+	inline size_t contributorSlots(int B, int width, int height)
 	{
 		return (size_t)B * width * (2 * pixel2Rows((size_t)height));
 	}

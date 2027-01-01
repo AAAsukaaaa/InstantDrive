@@ -21,7 +21,7 @@ from instantdrive.layers import (
 )
 
 
-def scene():
+def scene(camera_count=5):
     n, frames, objects, knots = 93, 4, 2, 3
     rng = np.random.default_rng(7349)
 
@@ -35,11 +35,11 @@ def scene():
         "rotation": torch.eye(4)[0].repeat(n, 1),
         "opacity": values(n, 1),
         "sh_rest": torch.from_numpy(ply.pack(values(n, 45).numpy())),
-        "view": torch.eye(4).repeat(5 * frames, 1, 1),
-        "center": values(5 * frames, 3),
-        "reference": torch.eye(4).repeat(5 * frames, 1, 1),
-        "k": values(5 * frames, 8),
-        "affine": values(5 * frames, 12),
+        "view": torch.eye(4).repeat(camera_count * frames, 1, 1),
+        "center": values(camera_count * frames, 3),
+        "reference": torch.eye(4).repeat(camera_count * frames, 1, 1),
+        "k": values(camera_count * frames, 8),
+        "affine": values(camera_count * frames, 12),
         "sky": values(6, 4, 4, 3),
         "poses": torch.eye(4).repeat(frames, objects, 1, 1),
         "valid": torch.tensor([[True, False], [True, True], [False, True], [True, True]]),
@@ -50,14 +50,14 @@ def scene():
         "bones": torch.empty(frames, 0, 24, 3, 4),
         "temporal_rgb": values(5, 54, 3),
     }
-    t["view"][:, 2, 3] = torch.arange(5 * frames)
+    t["view"][:, 2, 3] = torch.arange(camera_count * frames)
     t["poses"][:, 0, 0, 3] = torch.arange(frames)
     t["xyz"][17] = 0
     state = {
         "format": FORMAT,
         "scene": "007",
         "frames": frames,
-        "cameras": [{"id": i, "width": 512, "height": 317} for i in range(5)],
+        "cameras": [{"id": i, "width": 512, "height": 317} for i in range(camera_count)],
         "sh_degree": 3,
         "extent": 18.0,
         "compact_box_mult": 0.68,
@@ -71,6 +71,42 @@ def scene():
     }
     validate(state)
     return state
+
+
+class SurroundLayers(unittest.TestCase):
+    def test_rear_camera_roundtrip(self):
+        from instantdrive.track_index import best_view
+
+        state = scene(6)
+        state.update(scene="scene-0061", dataset="nuscenes", fps=2.0)
+        state["cameras"][5]["K"] = [[100, 0, 256], [0, 100, 159], [0, 0, 1]]
+        poses = state["tensors"]["poses"][:, 0]
+        poses[:, 2, 3] = 8
+        visible = state["tensors"]["valid"][:, 0]
+        chosen = best_view(state, poses, visible)
+        self.assertEqual(chosen[1], 5)
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder)
+            export_layers(state, root / "layers")
+            restored = compose_layers(root / "layers")
+            self.assertEqual(restored["tensors"]["view"].shape, (24, 4, 4))
+            self.assertTrue(torch.equal(state["tensors"]["center"], restored["tensors"]["center"]))
+            self.assertEqual(restored["dataset"], "nuscenes")
+            manifest = json.loads((root / "layers" / "layers.json").read_text())
+            sequence = export_motion(root / "layers", root / "sequence", [1, 3])
+            for index in (manifest, sequence):
+                self.assertEqual(index["fps"], 2)
+                self.assertEqual(index["camera_count"], 6)
+
+    def test_bad_camera_count_and_invalid_fps(self):
+        state = scene(6)
+        state["fps"] = float("nan")
+        with self.assertRaises(ValueError):
+            validate(state)
+        state.pop("fps")
+        state["cameras"].append({"id": 6, "width": 512, "height": 317})
+        with self.assertRaises(ValueError):
+            validate(state)
 
 
 class Layers(unittest.TestCase):

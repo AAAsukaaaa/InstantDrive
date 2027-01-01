@@ -1,6 +1,7 @@
 // Modified by InstantDrive for dynamic driving scenes and native CUDA support.
 #pragma once
 
+#include "rasterizer/contributor.h"
 #include "common/cuda.cuh"
 #include "common/gaussian.cuh"
 #include "rasterizer/rasterizer.h"
@@ -115,12 +116,7 @@ __device__ __forceinline__ void unpackBucketState(const uint2 sampled_T_ar, __ha
 	prefix[2] = __ushort_as_half((unsigned short)(sampled_T_ar.y >> 16));
 }
 
-constexpr int kContributorBits = 17;
-constexpr uint32_t kContributorMask = (1u << kContributorBits) - 1u;
-__device__ __forceinline__ uint32_t packContributor(const uint32_t last, const __half T)
-{
-	return min(last, kContributorMask) | ((uint32_t)__half_as_ushort(T) << kContributorBits);
-}
+
 
 constexpr float kConicLog2Scale = -0.5f * kLog2e;
 

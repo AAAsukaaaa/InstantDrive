@@ -146,7 +146,7 @@ class AlexNet:
 
 
 def measure(model, data, net, *, reference=None, on_camera=None, on_frame=None):
-    """960-wide, all timestamps, all five cameras. Optional callbacks only observe frames."""
+    """960-wide, all timestamps, all cameras. Optional callbacks only observe frames."""
     import cv2
 
     from instantdrive.checkpoint import Renderer
@@ -165,7 +165,7 @@ def measure(model, data, net, *, reference=None, on_camera=None, on_frame=None):
                 if row["scene"] != scene or key in prior:
                     raise ValueError(f"Mismatched or duplicate view {key}")
                 prior[key] = float(row["psnr"])
-        if len(prior) != 5 * renderer.frames:
+        if len(prior) != len(renderer.shapes) * renderer.frames:
             raise ValueError("Expected one reference PSNR per camera and time")
     output = []
     cameras = {}
@@ -235,7 +235,9 @@ def main():
         return
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("model", type=Path, help="Run directory or model.pt")
-    parser.add_argument("--data", type=Path, required=True, help="Processed Waymo scene or dataset root")
+    parser.add_argument(
+        "--data", type=Path, required=True, help="Processed Waymo or nuScenes scene or dataset root"
+    )
     parser.add_argument(
         "--output", "-o", type=Path, required=True, help="New directory for per-view and pooled scores"
     )

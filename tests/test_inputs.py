@@ -80,6 +80,9 @@ class Inputs(unittest.TestCase):
         f.write_bytes(b"changed")
         after = signature(args)
         self.assertNotEqual(after, start)
+        np.save(self.path / "camera_poses.npy", np.eye(4))
+        self.assertNotEqual(signature(args), after)
+        after = signature(args)
         f.write_bytes(b"changed size")
         self.assertNotEqual(signature(args), after)
 

@@ -22,7 +22,7 @@ void checkTrainingCapacityFault()
 		return;
 	const unsigned int code = *reinterpret_cast<volatile unsigned int*>(g_pair_replay.capacity_fault_host);
 	if (code == pair_overflow::kFaultTileDepth)
-		throw std::runtime_error("contributors of a pixel must be below the contributor word limit, got the limit");
+		throw std::runtime_error("Pixel contributor ordinal reached the 31-bit tile limit (2147483647)");
 }
 
 int64_t detectTrainingOverflow(int64_t upto)

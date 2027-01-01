@@ -84,7 +84,7 @@ def pick_static(renderer, frame, camera, x, y):
     w, h = renderer.shapes[camera]
     if not 0 <= x < w or not 0 <= y < h:
         return None
-    uid = frame * 5 + camera
+    uid = frame * renderer.num_cameras + camera
     view = renderer.view[uid]
     g = renderer.params
     start = renderer.info["offsets"][-1]

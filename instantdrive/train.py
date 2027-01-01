@@ -150,7 +150,7 @@ def train(args, start_wall, *, retained=None):
         )
     if args.static_bounds == 2 and counts[5]:
         raise RuntimeError(f"Static bounds rejected {counts[5]} visible Gaussians")
-    count = counts[8:].reshape(-1, 5)
+    count = counts[8:].reshape(-1, len(meta["cameras"]))
     report = {
         "profile": args.profile,
         "gpu": torch.cuda.get_device_name(),
@@ -176,6 +176,8 @@ def train(args, start_wall, *, retained=None):
     }
     report.update(
         frames=meta["frames"],
+        camera_count=len(meta["cameras"]),
+        dataset=meta.get("dataset", "waymo"),
         training_width=args.width,
         pixel_sampling=views.coverage,
         desktop_sync_interval=desktop_window if args.profile != "quality" else None,
@@ -233,7 +235,7 @@ def train(args, start_wall, *, retained=None):
         render = prepare_render_state(scene, opt.compact_box_mult, fp16_image=True)
         predictions = {}
         for cam in views.cameras:
-            if cam.uid // 5 in (0, meta["frames"] // 2, meta["frames"] - 1):
+            if cam.uid // len(meta["cameras"]) in (0, meta["frames"] // 2, meta["frames"] - 1):
                 predictions[str(cam.uid)] = render.render(cam).cpu().numpy()
         np.savez(out / "reference.npz", **predictions)
     return report

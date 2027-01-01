@@ -140,7 +140,7 @@ class LiveScene:
             raise ValueError("Choose a frame where the track exists")
         edit = match_view_yaw(
             self.edits.get(track_id, self.initial[track_id]),
-            t["center"][frame * 5 + camera].numpy(),
+            t["center"][frame * len(self.model["cameras"]) + camera].numpy(),
             t["poses"][frame, j, :3, 3].numpy(),
             self.poses[frame, j, :3, 3].numpy(),
             frame,
@@ -201,7 +201,7 @@ class LiveScene:
         poses = t["poses"] if source else self.poses
         visible = t["valid"] if source else self.visible
         centers = poses[frame, :, :3, 3].numpy()
-        view = t["view"][frame * 5 + camera].numpy()
+        view = t["view"][frame * len(self.model["cameras"]) + camera].numpy()
         k = np.asarray(self.model["cameras"][camera]["K"])
         cam = centers @ view[:3, :3] + view[3, :3]
         width, height = self.renderer.shapes[camera]
@@ -426,7 +426,11 @@ class Editor:
             state="readonly",
             width=13,
             font=(self.font, 10),
-            values=("0   正前", "1   左前", "2   右前", "3   左侧", "4   右侧"),
+            values=(
+                ("0   正前", "1   左前", "2   右前", "3   左后", "4   右后", "5   正后")
+                if len(self.scene.model["cameras"]) == 6
+                else ("0   正前", "1   左前", "2   右前", "3   左侧", "4   右侧")
+            ),
         )
         self.view.current(camera)
         self.view.bind("<<ComboboxSelected>>", self.switch_camera)
@@ -894,7 +898,7 @@ class Editor:
     def tick(self):
         if self.playing:
             self.step(1)
-            self._tick = self.root.after(100, self.tick)
+            self._tick = self.root.after(round(1000 / self.scene.model.get("fps", 10.0)), self.tick)
 
     def toggle(self, *_):
         self.playing = not self.playing
@@ -1010,6 +1014,8 @@ def open_editor(args):
     f, c, selected = scene.load_changes(args.changes) if args.changes else (None, None, None)
     frame = args.frame if args.frame is not None else f
     camera = args.camera if args.camera is not None else (c or 0)
+    if not 0 <= camera < len(scene.model["cameras"]):
+        raise ValueError("Selected camera is outside this scene")
     actor = args.actor if args.actor is not None else selected
     if actor is None:
         actor = next(iter(scene.edits), None)

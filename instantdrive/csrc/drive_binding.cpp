@@ -14,7 +14,7 @@ void bindDriveApi(py::module_& m) {
         driveProbe(frame,xyz.data_ptr<float>(),int(xyz.size(0)),c10::cuda::getCurrentCUDAStream());
     });
     m.def("bind_actors", [](const std::vector<int>& i, const std::vector<float>& f, const std::vector<at::Tensor>& ts) {
-        TORCH_CHECK((i.size()==16 || i.size()==22 || i.size()==23) && (f.size()==11 || f.size()==17 || f.size()==19 || f.size()==20), "Invalid InstantDrive settings");
+        TORCH_CHECK((i.size()==16 || i.size()==22 || i.size()==23 || i.size()==24) && (f.size()==11 || f.size()==17 || f.size()==19 || f.size()==20), "Invalid InstantDrive settings");
         Drive a{};
         // Slot 16 is the legacy log cap, with zero meaning disabled. An
         // optional explicit override in metres also supports 1 m and above.
@@ -50,6 +50,9 @@ void bindDriveApi(py::module_& m) {
         a.rayCount=i[n++]; a.steps=i[n++]; a.stride=i[n++]; a.maxPixels=i[n++];
         a.actors=i[n++]; a.cars=i[n++]; a.fields=i[n++]; a.bodies=i[n++];
         a.carPoints=i[n++]; a.chunks=i[n++]; a.knots=i[n++]; a.axes=i[n++];
+        // Keep the existing optimizer slots. Older callers describe five cameras.
+        a.cameras=i.size()==24 ? i[23] : 5;
+        TORCH_CHECK(a.cameras==5 || a.cameras==6, "Expected five or six cameras");
         TORCH_CHECK(a.actors>0 && a.actors==a.cars+a.fields+a.bodies && a.cars>=0 && a.bodies>=0 &&
           a.fields>=0 && a.carPoints>=0 && a.carPoints<=a.rigid-a.bodies*6890 &&
           a.chunks>0 && a.knots>1 && a.knots<=256 && (a.axes==1 || a.axes==3),"Invalid actor dimensions");
@@ -60,7 +63,7 @@ void bindDriveApi(py::module_& m) {
         a.cameraLR=f[n++]; a.objectLR=f[n++]; a.dynamic=f[n++]; a.matteWeight=f[n++];
         a.fieldLR=f[n++]; a.jointLR=f[n++]; a.humanWeight=f[n++];
         const int64_t aN=a.actors, h=a.bodies;
-        const int64_t t=a.frames, v=t*5, s=int64_t(a.skySize)*a.skySize*6, wh=a.maxPixels;
+        const int64_t t=a.frames, v=t*a.cameras, s=int64_t(a.skySize)*a.skySize*6, wh=a.maxPixels;
         n=0;
         int device=-1;
         auto take=[&](int64_t count, at::ScalarType type=at::kFloat) {
@@ -123,7 +126,7 @@ void bindDriveApi(py::module_& m) {
         TORCH_CHECK(a.fitBox>=.25f && a.fitBox<=1.f && ratio>=0.f && ratio<=.95f,
                     "Invalid training footprint");
         a.boxUntil=int(a.steps*ratio);
-        a.groupMode = i.size()==23 ? i[22] : 0;
+        a.groupMode = i.size()>=23 ? i[22] : 0;
         TORCH_CHECK(a.groupMode>=0 && a.groupMode<=2,"Invalid static bounds mode");
         if(a.groupMode) {
             TORCH_CHECK(a.steps>0,"Bounds only for training");

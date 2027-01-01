@@ -50,7 +50,7 @@ __device__ vec3 computeColorFromSH(int idx, int deg, const vec3 pos,
     if (idx < ds.rigid && ds.tintKnots) {
         float w;
         int stride;
-        const int j=driveTintIndex(idx,driveTintFrame(int(view[11])/5,w),stride);
+        const int j=driveTintIndex(idx,driveTintFrame(driveFrame(int(view[11])),w),stride);
         if(j>=0 && stride>0 && j<ds.tintCount-stride) {
             const float4 a=ds.tint[j], b=ds.tint[j+stride];
             result += vec3(a.x + w*(b.x-a.x), a.y + w*(b.y-a.y), a.z + w*(b.z-a.z));
@@ -1137,6 +1137,7 @@ __device__ __forceinline__ void waitTileSplits(const cg::thread_block& block, ui
 }
 
 constexpr uint32_t kTileSplitStopped = 0x80000000u;
+static_assert(~kTileSplitStopped == kContributorLimit);
 
 template <bool TRAINING>
 __device__ __forceinline__ uint32_t colorPlanePixels(const int W, const int H)
@@ -1235,27 +1236,28 @@ __device__ __forceinline__ void storePixel(ForwardPixel<VARIANT>* __restrict__ o
 using BlockReduce = cub::BlockReduce<uint32_t, BLOCK_X, cub::BLOCK_REDUCE_WARP_REDUCTIONS, BLOCK_Y>;
 
 template <ForwardVariant VARIANT>
-__device__ __forceinline__ uint32_t storeTile(const cg::thread_block& block, const bool inside, uint32_t last,
-	const float (&total)[3], const float T, uint32_t* __restrict__ n_contrib, const uint32_t state_pix_id,
+__device__ __forceinline__ uint32_t storeTile(const cg::thread_block& block, const bool inside, const ContributorState state,
+	const float (&total)[3], const float T, ContributorState* __restrict__ n_contrib, const uint32_t state_pix_id,
 	ForwardPixel<VARIANT>* __restrict__ out_color, const uint32_t color_plane,
 	const uint32_t color_pix_id, const float* __restrict__ bg_color,
 	typename BlockReduce::TempStorage& temp_storage, uint32_t* __restrict__ max_contrib, const uint32_t tile_id)
 {
+	uint32_t last = state.last;
 	if (inside)
 	{
 		if constexpr (kStoresTraining<VARIANT>)
-			n_contrib[state_pix_id] = last;
+			n_contrib[state_pix_id] = state;
 		storePixel<VARIANT>(out_color, color_plane, color_pix_id, total, T, bg_color);
 	}
 	else
 		last = 0u;
 	if constexpr (kStoresTraining<VARIANT>)
 	{
-		last = BlockReduce(temp_storage).Reduce(last & kContributorMask, cub::Max());
+		last = BlockReduce(temp_storage).Reduce(last, cub::Max());
 		if (block.thread_rank() == 0)
 		{
 			max_contrib[tile_id] = last;
-			if (last == kContributorMask)
+			if (last == kContributorLimit)
 				pair_overflow::recordCapacityFault(pair_overflow::kFaultTileDepth);
 		}
 	}
@@ -1388,7 +1390,7 @@ __device__ __noinline__ void renderTileSplits(const FORWARD::TileSplit tile_spli
 	const uint32_t* __restrict__ per_tile_bucket_offset, uint32_t* __restrict__ bucket_to_tile,
 	uint2* __restrict__ sampled_T_ar, const int bucket_shift, const int tile_split_len,
 	const int W, const int H, const TileGrid tiles, const Mean2DConicOpacity* __restrict__ means2D_conic_opacity,
-	const RGBOpacity* __restrict__ rgb_opacity, uint32_t* __restrict__ n_contrib, uint32_t* __restrict__ max_contrib,
+	const RGBOpacity* __restrict__ rgb_opacity, ContributorState* __restrict__ n_contrib, uint32_t* __restrict__ max_contrib,
 	const float* __restrict__ bg_color, ForwardPixel<VARIANT>* __restrict__ out_color, const CollectedSplats collected,
 	typename BlockReduce::TempStorage& temp_storage)
 {
@@ -1456,7 +1458,7 @@ __device__ __noinline__ void renderTileSplits(const FORWARD::TileSplit tile_spli
 		{
 			tile_split.pixels.tile_split_exit[i * BLOCK_SIZE + local_pixel_id] = packBucketState(T_true, own);
 			tile_split.pixels.tile_split_last[i * BLOCK_SIZE + local_pixel_id] =
-				(TRAINING ? px.last_contributor : 0u) | ((inside && done) ? kTileSplitStopped : 0u);
+				(TRAINING ? min(px.last_contributor, kContributorLimit) : 0u) | ((inside && done) ? kTileSplitStopped : 0u);
 			publishTileSplit(block, tile_split.tile_split_color_ready + i);
 		}
 
@@ -1484,9 +1486,8 @@ __device__ __noinline__ void renderTileSplits(const FORWARD::TileSplit tile_spli
 				total[1] += own.y;
 				total[2] += own.z;
 			}
-			if constexpr (TRAINING)
-				last = packContributor(last, last_T);
-			last = storeTile<VARIANT>(block, inside, last, total, T, n_contrib, state_pix_id, out_color,
+			last = storeTile<VARIANT>(block, inside, packContributor(last, last_T), total, T,
+				n_contrib, state_pix_id, out_color,
 				color_plane, color_pix_id, bg_color, temp_storage, max_contrib, tile_id);
 			if constexpr (TRAINING)
 				writeBucketTiles(block, tile_id, range, firstBucket(per_tile_bucket_offset, tile_id),
@@ -1519,7 +1520,7 @@ __device__ __forceinline__ void renderTile(const cg::thread_block& block, const 
 	const uint32_t* __restrict__ per_tile_bucket_offset, uint32_t* __restrict__ bucket_to_tile,
 	uint2* __restrict__ sampled_T_ar, const int W, const int H, const TileGrid& tiles,
 	const Mean2DConicOpacity* __restrict__ means2D_conic_opacity, const RGBOpacity* __restrict__ rgb_opacity,
-	uint32_t* __restrict__ n_contrib, uint32_t* __restrict__ max_contrib, const float* __restrict__ bg_color,
+	ContributorState* __restrict__ n_contrib, uint32_t* __restrict__ max_contrib, const float* __restrict__ bg_color,
 	ForwardPixel<VARIANT>* __restrict__ out_color, const CollectedSplats collected,
 	typename BlockReduce::TempStorage& temp_storage)
 {
@@ -1550,7 +1551,7 @@ __device__ __forceinline__ void renderTile(const cg::thread_block& block, const 
 	const float3 color = blendedColor<false>(px, 1.0f);
 	const float total[NUM_CHANNELS] = {color.x, color.y, color.z};
 	const uint32_t last = storeTile<VARIANT>(block, inside,
-		TRAINING ? packContributor(px.last_contributor, px.T()) : px.last_contributor, total,
+		packContributor(px.last_contributor, px.T()), total,
 		__half2float(px.T()) * kHalfColorInvScale, n_contrib, state_pix_id,
 		out_color, color_plane, color_pix_id,
 		bg_color, temp_storage, max_contrib, tile_id);
@@ -1565,7 +1566,7 @@ renderCUDA(const FORWARD::TileSplit tile_split, const uint2* __restrict__ ranges
 	const uint32_t* __restrict__ per_tile_bucket_offset, uint32_t* __restrict__ bucket_to_tile,
 	uint2* __restrict__ sampled_T_ar, int W, int H, const __grid_constant__ TileGrid tiles,
 	const Mean2DConicOpacity* __restrict__ means2D_conic_opacity, const RGBOpacity* __restrict__ rgb_opacity,
-	uint32_t* __restrict__ n_contrib, uint32_t* __restrict__ max_contrib, const float* __restrict__ bg_color,
+	ContributorState* __restrict__ n_contrib, uint32_t* __restrict__ max_contrib, const float* __restrict__ bg_color,
 	ForwardPixel<VARIANT>* __restrict__ out_color, const __grid_constant__ FORWARD::TileOrderTable tile_order)
 {
 	auto block = cg::this_thread_block();
@@ -1595,7 +1596,7 @@ renderCUDA(const FORWARD::TileSplit tile_split, const uint2* __restrict__ ranges
 
 void FORWARD::render(const dim3 grid, dim3 block, Variant variant, const TileSplit& tile_split, const uint2* ranges,
 	const uint32_t* point_list, const uint32_t* per_tile_bucket_offset, uint32_t* bucket_to_tile, uint2* sampled_T_ar,
-	int W, int H, const Mean2DConicOpacity* means2D_conic_opacity, const RGBOpacity* rgb_opacity, uint32_t* n_contrib,
+	int W, int H, const Mean2DConicOpacity* means2D_conic_opacity, const RGBOpacity* rgb_opacity, ContributorState* n_contrib,
 	uint32_t* max_contrib, const float* bg_color, void* out_color, const TileOrderTable& tile_order,
 	cudaStream_t stream, launch_graph::List* record)
 {

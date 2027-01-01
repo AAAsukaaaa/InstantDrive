@@ -44,12 +44,12 @@ def signature(args):
                         source.append(
                             (str(folder.relative_to(root)), item.name, info.st_size, info.st_mtime_ns)
                         )
-    record = root / "input_validation.json"
-    if record.is_file():
-        info = record.stat()
-        source.append(("", record.name, info.st_size, info.st_mtime_ns))
+    for record in (root / "input_validation.json", root / "camera_poses.npy"):
+        if record.is_file():
+            info = record.stat()
+            source.append(("", record.name, info.st_size, info.st_mtime_ns))
     options = [
-        "instantdrive-waymo-inputs-2",
+        "instantdrive-inputs-3",
         str(root),
         args.seed,
         args.width,
@@ -105,7 +105,11 @@ def _restore(entry, args):
 
     meta = json.loads((entry / "scene.json").read_text(encoding="utf-8"))
     n = meta["frames"]
-    if len(meta["cameras"]) != 5 or meta["source"] != args.input.name or n < 2:
+    if (
+        len(meta["cameras"]) != (6 if meta.get("dataset") == "nuscenes" else 5)
+        or meta["source"] != args.input.name
+        or n < 2
+    ):
         raise ValueError("Stale or invalid scene input pack")
     cameras = []
     for i, cam in enumerate(meta["cameras"]):
@@ -123,6 +127,7 @@ def _restore(entry, args):
         name = f"track_{int(track['id'])}.npz"
         shutil.copyfile(entry / name, args.cache / name)
     args.people = meta["human_masks"]
+    args.scale = meta["scale"]
     meta.update(seed_points=args.points, voxel_m=args.voxel)
     return (meta, cameras, xyz, rgb), Targets.read(entry, meta)
 

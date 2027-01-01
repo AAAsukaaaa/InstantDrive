@@ -1,6 +1,6 @@
 // Per-batch articulated motion and its adjoint. Every chunk is owned by one
 // track. Two views may share a timestamp; their derivatives are summed before
-// a single optimizer update. Camera indices are time-major, five per time.
+// a single optimizer update. Camera indices are time-major, one complete rig per timestamp.
 #pragma once
 
 __device__ __forceinline__ float3 mCross(float3 a,float3 b) {
@@ -75,14 +75,14 @@ __global__ void prepareMotion(Cameras cams,const float3* xyz) {
     if(id<ds.cars+ds.fields) {
         p=xyz[i]; z=p.z*ds.invHeight[id]+1.f;
         const float2 xy={p.x*ds.invHeight[id]*1.6f+1.f,p.y*ds.invHeight[id]*2.4f+1.f};
-        p=warpField<false>(id,0,uid/5,z,p);
+        p=warpField<false>(id,0,driveFrame(uid),z,p);
         if(ds.axes==3) {
             int n=ds.rigid-6890*ds.bodies-ds.carPoints;
             ds.sideCoords[b*n+i-ds.carPoints]=xy;
-            p=warpField<false>(id,1,uid/5,xy.x,p);
-            p=warpField<false>(id,2,uid/5,xy.y,p);
+            p=warpField<false>(id,1,driveFrame(uid),xy.x,p);
+            p=warpField<false>(id,2,driveFrame(uid),xy.y,p);
         }
-    } else p=skinVertex<false>(uid/5,i,{});
+    } else p=skinVertex<false>(driveFrame(uid),i,{});
     ds.live[u]={p.x,p.y,p.z,z};
 }
 __global__ void motionAdjoint(Cameras cams) {
@@ -96,14 +96,14 @@ __global__ void motionAdjoint(Cameras cams) {
         f=ds.itemGrad[u*2]; m=ds.itemGrad[u*2+1];
         if(id>=ds.cars && (f.x!=0.f || f.y!=0.f || f.z!=0.f)) {
             if(id<ds.cars+ds.fields) {
-                warpField<true>(id,0,uid/5,ds.live[u].w,f);
+                warpField<true>(id,0,driveFrame(uid),ds.live[u].w,f);
                 if(ds.axes==3) {
                     int n=ds.rigid-6890*ds.bodies-ds.carPoints;
                     float2 xy=ds.sideCoords[b*n+i-ds.carPoints];
-                    warpField<true>(id,1,uid/5,xy.x,f);
-                    warpField<true>(id,2,uid/5,xy.y,f);
+                    warpField<true>(id,1,driveFrame(uid),xy.x,f);
+                    warpField<true>(id,2,driveFrame(uid),xy.y,f);
                 }
-            } else skinVertex<true>(uid/5,i,f);
+            } else skinVertex<true>(driveFrame(uid),i,f);
         }
     }
     // Each chunk belongs to one actor. Do not reduce six zero components
@@ -111,7 +111,7 @@ __global__ void motionAdjoint(Cameras cams) {
     if(!__any_sync(FULL, f.x!=0.f || f.y!=0.f || f.z!=0.f ||
                         m.x!=0.f || m.y!=0.f || m.z!=0.f)) return;
     float data[6]={f.x,f.y,f.z,m.x,m.y,m.z};
-    float* grad=ds.actorState+32*((uid/5)*ds.actors+id)+18;
+    float* grad=ds.actorState+32*((driveFrame(uid))*ds.actors+id)+18;
     #pragma unroll
     for(int j=0;j<6;j++) {
         float v=data[j];
@@ -136,8 +136,8 @@ __device__ __forceinline__ float updateBounded(float g,float* p,int stride,float
 }
 __global__ void actorStep(Cameras cams) {
     if(pair_overflow::overflowed()) return;
-    int id=blockIdx.x,b=blockIdx.y,j=threadIdx.x,uid=cams.uid(b),frame=uid/5;
-    if(!mActive(uid,id) || (b && cams.uid(0)/5==frame)) return;
+    int id=blockIdx.x,b=blockIdx.y,j=threadIdx.x,uid=cams.uid(b),frame=driveFrame(uid);
+    if(!mActive(uid,id) || (b && driveFrame(cams.uid(0))==frame)) return;
     const int n=frame*ds.actors+id;
     float* p=ds.actorState+32*n;
     bool movable=(j<3 || (j<6 && id<ds.cars+ds.fields));
@@ -160,7 +160,7 @@ __global__ void actorStep(Cameras cams) {
     }
     __syncwarp();
     // The camera can have changed even when the actor was out of view.
-    if(j<5) objectView(frame*5+j,id);
+    if(j<ds.cameras) objectView(frame*ds.cameras+j,id);
 }
 __global__ void fieldStep() {
     if(pair_overflow::overflowed()) return;
@@ -181,8 +181,8 @@ __global__ void fieldStep() {
 // pointer doubling. All lanes take part even though only 24 own joints.
 __global__ void bodyStep(Cameras cams) {
     if(pair_overflow::overflowed()) return;
-    int h=blockIdx.x,b=blockIdx.y,j=threadIdx.x,uid=cams.uid(b),frame=uid/5;
-    if(!mActive(uid,ds.cars+ds.fields+h) || (b && cams.uid(0)/5==frame)) return;
+    int h=blockIdx.x,b=blockIdx.y,j=threadIdx.x,uid=cams.uid(b),frame=driveFrame(uid);
+    if(!mActive(uid,ds.cars+ds.fields+h) || (b && driveFrame(cams.uid(0))==frame)) return;
     const int k=(frame*ds.bodies+h)*24+(j<24 ? j : 0);
     float* state=ds.jointState+32*k;
     float* bone=ds.bones+12*k;

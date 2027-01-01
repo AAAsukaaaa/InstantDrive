@@ -59,7 +59,7 @@ def _actor_scale(value):
 
 def parser():
     cli = argparse.ArgumentParser(
-        prog="instantdrive", description="Joint CUDA reconstruction of Waymo driving scenes."
+        prog="instantdrive", description="Joint CUDA reconstruction of Waymo and nuScenes driving scenes."
     )
     commands = cli.add_subparsers(dest="command", required=True)
     build = commands.add_parser("build", help="Build the packaged CUDA backend ahead of time")
@@ -68,6 +68,18 @@ def parser():
     build.add_argument(
         "--arch", metavar="M.m", help="Build for a specific CUDA capability without probing a GPU, e.g. 8.9"
     )
+    prep = commands.add_parser("preprocess", help="Convert raw Waymo or nuScenes to a trainable scene")
+    prep.add_argument("dataset", choices=("waymo", "nuscenes"))
+    prep.add_argument("--data", type=Path, required=True, help="A TFRecord or an extracted nuScenes root")
+    prep.add_argument("--version", choices=("v1.0-mini", "v1.0-trainval"), default="v1.0-mini")
+    prep.add_argument("--scene", required=True, help="Numeric Waymo ID, scene-0061 or all for nuScenes")
+    prep.add_argument("--output", "-o", type=Path, required=True, help="Parent directory for new scenes")
+    prep.add_argument("--segformer", type=Path, required=True, help="Cityscapes SegFormer-B5 .pth")
+    prep.add_argument(
+        "--mask-width", type=int, help="Segmentation width, multiple of 32 (Waymo 1280, nuScenes 960)"
+    )
+    prep.add_argument("--batch", type=int, default=12, help="Maximum number of images per CUDA batch")
+    prep.add_argument("--workers", type=int, default=12)
     fit = commands.add_parser("train", help="Fit one scene and write an inference checkpoint")
     fit.add_argument("--data", type=Path, required=True, help="Processed dataset root or scene folder")
     fit.add_argument("--scene", help="Scene ID when --data points at a dataset root")
@@ -102,7 +114,9 @@ def parser():
         help="Optional trusted neutral SMPL .pkl. Also loads trusted humanpose/smpl.pkl.",
     )
     fit.add_argument(
-        "--verify", action="store_true", help="Save 15 post-training renders for an independent reload test"
+        "--verify",
+        action="store_true",
+        help="Save renders from three timestamps for an independent reload test",
     )
     fit.add_argument(
         "--layers",
@@ -129,14 +143,14 @@ def parser():
     edit.add_argument("model", type=Path, help="Layer folder or layers.json")
     edit.add_argument("--output", "-o", type=Path, help="Parent folder for new scene copies")
     edit.add_argument("--frame", type=int, help="Initial frame")
-    edit.add_argument("--camera", type=int, choices=range(5))
+    edit.add_argument("--camera", type=int, choices=range(6))
     edit.add_argument("--changes", type=Path, help="Open an editable changes.json on its source layers")
     edit.add_argument("--actor", type=int, help="Initially selected track ID")
     road = commands.add_parser("estimate-road", help="Optional road estimate in a separate editable scene")
     road.add_argument("model", type=Path, help="Unmoved, unhidden checkpoint or layers")
     road.add_argument("--actor", type=int, required=True, help="ID of a vehicle on a flat road")
     road.add_argument("--frame", type=int, required=True)
-    road.add_argument("--camera", type=int, choices=range(5), default=0)
+    road.add_argument("--camera", type=int, choices=range(6), default=0)
     road.add_argument(
         "--output", "-o", type=Path, required=True, help="New directory for the estimated copy"
     )
@@ -151,13 +165,13 @@ def parser():
     draw.add_argument("model", type=Path, help="model.pt, run directory or editable layer folder")
     _editing(draw)
     draw.add_argument("--output", "-o", type=Path, required=True)
-    draw.add_argument("--camera", type=int, nargs="+", choices=range(5), default=[0])
+    draw.add_argument("--camera", type=int, nargs="+", choices=range(6), default=[0])
     draw.add_argument("--frames", type=int, nargs="+", help="Frame IDs, default is the full sequence")
     draw.add_argument("--width", type=int, help="Render width, preserving aspect ratio")
     draw.add_argument(
         "--offset", type=float, default=0.0, help="Signed lateral rig shift in metres, positive right"
     )
-    draw.add_argument("--fps", type=float, default=10.0)
+    draw.add_argument("--fps", type=float, help="Override the scene frame rate")
     draw.add_argument("--images", action="store_true", help="Write PNG files")
     draw.add_argument("--no-video", action="store_true", help="Disable MP4 export")
     draw.add_argument(
@@ -178,6 +192,11 @@ def main():
     args = parser().parse_args()
     for k in ("OPENBLAS_NUM_THREADS", "MKL_NUM_THREADS", "OMP_NUM_THREADS"):
         os.environ[k] = "1"
+    if args.command == "preprocess":
+        from .preprocess import run
+
+        run(args, start)
+        return
     from .build import load
 
     if args.command == "build":

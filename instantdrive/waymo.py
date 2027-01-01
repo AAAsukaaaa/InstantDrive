@@ -1,4 +1,4 @@
-"""Read five-camera Waymo scenes in the DriveStudio preprocessing layout.
+"""Load legacy Waymo inputs and InstantDrive Waymo / nuScenes scenes.
 
 Camera axes, track-local coordinates and movement thresholds follow DriveStudio.
 This module operates directly on the preprocessed files. It imports no dataset
@@ -8,6 +8,7 @@ loader from other repositories and never writes inside the scene.
 from __future__ import annotations
 
 import json
+import re
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from time import perf_counter
@@ -31,9 +32,10 @@ def resolve_scene(root, scene=None):
     root = Path(root).expanduser().resolve()
     if scene is not None:
         key = str(scene)
-        if not key.isdecimal():
-            raise ValueError("Waymo scene must be a numeric ID, e.g. 000 or 066")
-        key = key.zfill(3)
+        if key.isdecimal():
+            key = key.zfill(3)
+        elif not re.fullmatch(r"scene-[0-9]{4}", key):
+            raise ValueError("Expected a numeric scene ID or a nuScenes name such as scene-0061")
         if root.name != key or not (root / "ego_pose").is_dir():
             root = root / key
     required = [
@@ -86,7 +88,7 @@ def calibration(path, index, scale):
 
 
 class CameraBuffers:
-    def __init__(self, path, index, ego, scale, people, decode):
+    def __init__(self, path, index, ego, scale, people, decode, exposure=None):
         self.root, self.cam_id, self.decode_mode = path, index, decode
         self.people = people
         self.masks = mask_folder(path)
@@ -95,7 +97,8 @@ class CameraBuffers:
         self.empty_masks = set()
         self.size_wh, self.k, self.d, ext, self.source_wh = calibration(path, index, scale)
         self.WIDTH, self.HEIGHT = self.size_wh
-        self.cam_to_worlds = torch.from_numpy((ego @ ext).astype(np.float32))
+        poses = ego @ ext if exposure is None else exposure[:, index]
+        self.cam_to_worlds = torch.from_numpy(poses.astype(np.float32))
         self.maps = cv2.initUndistortRectifyMap(self.k, self.d, None, self.k, self.size_wh, cv2.CV_16SC2)
         shape = (len(ego), self.HEIGHT, self.WIDTH)
         self.rgb = np.empty((*shape, 3), np.uint8)
@@ -103,7 +106,7 @@ class CameraBuffers:
         self.depth = [None] * len(ego)
         self.ray_sets = [None] * len(ego)
         self.reduction = cv2.IMREAD_REDUCED_COLOR_4 if scale <= 0.25 else cv2.IMREAD_REDUCED_COLOR_2
-        if decode == "area":
+        if decode == "area" or scale > 0.5:
             self.reduction = cv2.IMREAD_COLOR
 
     def decode(self, t):
@@ -192,22 +195,36 @@ def actors(path, frames, origin, smpl_model):
     return objects, human
 
 
-def project_frame(path, t, ego, cameras, objects, seed, projector=None, support_radius=0):
+def project_frame(
+    path, t, ego, cameras, objects, seed, projector=None, support_radius=0, *, compact=False, surround=False
+):
     binary = path / "lidar" / f"{t:03d}.bin"
-    if binary.is_file():
-        a = np.fromfile(binary, np.float32)
+    if compact:
+        xyz = np.load(binary.with_suffix(".npy"), allow_pickle=False)
+        if xyz.ndim != 2 or xyz.shape[1] != 3 or xyz.dtype != np.float32:
+            raise ValueError("Expected a float32 XYZ point array")
+        raw = len(xyz)
+        if surround:
+            xyz = xyz[np.sum(xyz[:, :2] ** 2, axis=1) < 80**2]
+        else:
+            xyz = xyz[(xyz[:, 0] > -2) & (xyz[:, 0] < 80)]
     else:
-        a = np.frombuffer(zlib.decompress(binary.with_suffix(".bin.gz").read_bytes(), 31), dtype=np.float32)
-    records = a.reshape(-1, 14)
-    raw = len(records)
-    if projector is not None:
-        from _instantdrive import crop_lidar
+        if binary.is_file():
+            a = np.fromfile(binary, np.float32)
+        else:
+            a = np.frombuffer(
+                zlib.decompress(binary.with_suffix(".bin.gz").read_bytes(), 31), dtype=np.float32
+            )
+        records = a.reshape(-1, 14)
+        raw = len(records)
+        if projector is not None:
+            from _instantdrive import crop_lidar
 
-        gathered, keep = crop_lidar(records)
-        xyz = gathered[:keep]
-    else:
-        xyz = records[:, 3:6]
-        xyz = xyz[(xyz[:, 0] > -2) & (xyz[:, 0] < 80)]
+            gathered, keep = crop_lidar(records)
+            xyz = gathered[:keep]
+        else:
+            xyz = records[:, 3:6]
+            xyz = xyz[(xyz[:, 0] > -2) & (xyz[:, 0] < 80)]
     xyz = np.ascontiguousarray(xyz @ ego[:3, :3].T + ego[:3, 3], dtype=np.float32)
     rgb = np.zeros_like(xyz, dtype=np.uint8)
     visible = np.zeros(len(xyz), bool)
@@ -344,33 +361,60 @@ def prepare(a):
     if frames < 2 or sorted(p.stem for p in (path / "ego_pose").glob("*.txt")) != [
         f"{i:03d}" for i in range(frames)
     ]:
-        raise ValueError("Expected contiguous Waymo frames")
+        raise ValueError("Expected contiguous zero-based frames")
     a.people = (mask_folder(path) / "human").is_dir()
     all_ego = np.stack([np.loadtxt(path / "ego_pose" / f"{t:03d}.txt") for t in range(frames)])
     origin = np.linalg.inv(all_ego[0])
     poses = origin @ all_ego
     ego = poses.astype(np.float32)
     objects, human = actors(path, frames, origin, a.smpl_model)
-    cameras = [CameraBuffers(path, j, poses, a.scale, a.people, a.decode) for j in range(5)]
+    val_path = path / "input_validation.json"
+    val = json.loads(val_path.read_text()) if val_path.exists() else {}
+    surround = val.get("dataset") == "nuscenes"
+    nc = 6 if surround else 5
+    compact = val.get("lidar_format") == "ego_xyz_f32"
+    if surround and not compact:
+        raise ValueError("nuScenes requires compact XYZ input")
+    exposure = None
+    if surround:
+        absolute = np.load(path / "camera_poses.npy", allow_pickle=False)
+        if absolute.shape != (frames, nc, 4, 4) or not np.isfinite(absolute).all():
+            raise ValueError("Invalid nuScenes camera poses")
+        exposure = origin @ absolute
+        # Derive the scale from the stored sensor width, including cropped extracts.
+        with Image.open(path / "images" / "000_0.jpg") as sensor:
+            a.scale = a.width / sensor.width
+    cameras = [CameraBuffers(path, j, poses, a.scale, a.people, a.decode, exposure) for j in range(nc)]
 
     from _instantdrive import project_cloud, ray_indices
 
     def frame(t):
         for cam in cameras:
             cam.decode(t)
-        points = project_frame(path, t, ego[t], cameras, objects, a.seed, project_cloud, a.support_radius)
+        points = project_frame(
+            path,
+            t,
+            ego[t],
+            cameras,
+            objects,
+            a.seed,
+            project_cloud,
+            a.support_radius,
+            compact=compact,
+            surround=surround,
+        )
         for j, cam in enumerate(cameras):
             cam.ray_sets[t] = pack_rays(
                 cam.depth[t],
                 cam.mask_bits[t],
                 a.matte_rays if a.matte_weight else 0,
-                a.seed + 5 * t + j,
+                a.seed + nc * t + j,
                 ray_indices,
             )
             cam.depth[t] = None
         return points
 
-    print(f"Reading {frames} frames, {frames * 5} views, {a.workers} workers", flush=True)
+    print(f"Reading {frames} frames, {frames * nc} views, {a.workers} workers", flush=True)
     with ThreadPoolExecutor(max_workers=a.workers) as pool:
         init = pool.submit(make_smpl, objects, human, cameras, cache, a.smpl_model)
         chunks = list(pool.map(frame, range(frames)))
@@ -378,10 +422,10 @@ def prepare(a):
     for c in cameras:
         del c.depth
     counts = np.sum([c[3] for c in chunks], axis=0).tolist()
-    if (path / "input_validation.json").exists():
-        val = json.loads((path / "input_validation.json").read_text())
-        if val["frames"] != frames or val["images"] != frames * 5 or val["lidar_points"] != counts[0]:
-            raise ValueError("Raw input coverage does not match the validation record")
+    if val_path.exists() and (
+        val["frames"] != frames or val["images"] != frames * nc or val["lidar_points"] != counts[0]
+    ):
+        raise ValueError("Raw input coverage does not match the validation record")
     tracks, ignored = [], []
     budgets = {}
     if a.adaptive_vehicles:
@@ -448,8 +492,10 @@ def prepare(a):
     xyz, rgb = (np.concatenate([chunk[k] for chunk in chunks]) for k in (0, 1))
     meta = {
         "source": path.name,
+        "dataset": val.get("dataset", "waymo"),
+        "fps": val.get("fps", 2.0 if surround else 10.0),
         "frames": frames,
-        "images": 5 * frames,
+        "images": nc * frames,
         "cameras": cams,
         "lidar_counts": counts,
         "human_masks": a.people,
@@ -461,7 +507,7 @@ def prepare(a):
         "preparation_seconds": perf_counter() - start,
         "scale": a.scale,
     }
-    print("Waymo inputs ready", counts, "seconds", meta["preparation_seconds"])
+    print(meta["dataset"], "inputs ready", counts, "seconds", meta["preparation_seconds"])
     for kind in ("Vehicle", "Pedestrian", "Cyclist", "RigidNodes", "SMPLNodes", "DeformableNodes"):
         sub = [x for x in tracks if kind in (x["kind"], x["node"])]
         print(kind, len(sub), sum(x["points"] for x in sub))
