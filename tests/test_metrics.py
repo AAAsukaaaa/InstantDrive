@@ -1,6 +1,8 @@
 """Original-view metrics pool pixel errors rather than averaging frame dB."""
 
+import tempfile
 import unittest
+from pathlib import Path
 from types import SimpleNamespace
 
 import numpy as np
@@ -9,6 +11,36 @@ from instantdrive.metrics import metrics, statistics
 
 
 class ReconstructionMetrics(unittest.TestCase):
+    def test_resized_evaluation_uses_the_native_sensor_calibration(self):
+        from PIL import Image
+
+        from instantdrive.render import new_maps
+        from instantdrive.waymo import calibration
+
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            for name in ("images", "intrinsics", "extrinsics"):
+                (root / name).mkdir()
+            Image.new("RGB", (1920, 886)).save(root / "images/000_4.jpg")
+            source = [2063.6213, 2063.6213, 952.6811, 234.57985, 0.033, -0.34, 0.004, 0.002, 0.2]
+            np.savetxt(root / "intrinsics/4.txt", source)
+            np.savetxt(root / "extrinsics/4.txt", np.eye(4))
+
+            def at(width):
+                (w, h), k, d, _, _ = calibration(root, 4, width / 1920)
+                return {"id": 4, "width": w, "height": h, "K": k.tolist(), "distortion": d.tolist()}
+
+            size = (960, 443)
+            expected = new_maps(at(960), size)
+            for width in (480, 640, 960):
+                actual = new_maps(at(width), size, reference_root=root)
+                for left, right in zip(expected, actual):
+                    np.testing.assert_array_equal(left, right)
+            invalid = at(640)
+            invalid["K"][0][2] += 1
+            with self.assertRaisesRegex(ValueError, "Reference calibration"):
+                new_maps(invalid, size, reference_root=root)
+
     def test_regions_and_valid_windows(self):
         target = np.zeros((13, 16, 3), dtype=np.float32)
         dynamic = np.zeros(target.shape[:2], dtype=bool)

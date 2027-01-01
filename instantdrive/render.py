@@ -39,14 +39,32 @@ def verify(path):
         raise RuntimeError("Reload disagrees with pre-save renders. See verify.json.")
 
 
-def new_maps(camera, size):
+def new_maps(camera, size, *, reference_root=None):
+    """Use a common evaluation grid even if the model was trained at another width."""
     w, h = size
     k = np.array(camera["K"], np.float32)
     k[0] *= w / camera["width"]
     k[1] *= h / camera["height"]
-    return cv2.initUndistortRectifyMap(
-        k, np.array(camera["distortion"], np.float32), None, k, size, cv2.CV_16SC2
-    )
+    distortion = np.asarray(camera["distortion"], np.float32)
+    if reference_root is not None and (w, h) != (camera["width"], camera["height"]):
+        # Do not rescale already-rounded checkpoint intrinsics twice. Even a
+        # one-ULP difference can change OpenCV's fixed-point interpolation bins.
+        from PIL import Image
+
+        from .waymo import calibration
+
+        index = camera["id"]
+        with Image.open(reference_root / "images" / f"000_{index}.jpg") as sensor:
+            scale = w / sensor.width
+        grid, reference_k, reference_d, _, _ = calibration(reference_root, index, scale)
+        if (
+            grid != (w, h)
+            or not np.allclose(k, reference_k, rtol=2e-6, atol=1e-4)
+            or not np.allclose(distortion, reference_d, rtol=2e-6, atol=1e-7)
+        ):
+            raise ValueError(f"Reference calibration differs from the checkpoint for camera {index}")
+        k = reference_k
+    return cv2.initUndistortRectifyMap(k, distortion, None, k, size, cv2.CV_16SC2)
 
 
 def render(args):
@@ -88,7 +106,7 @@ def render(args):
     per_view = []
     for camera in dict.fromkeys(args.camera):
         w, h = size = model.shapes[camera]
-        maps = new_maps(model.info["cameras"][camera], size) if root else None
+        maps = new_maps(model.info["cameras"][camera], size, reference_root=root) if root else None
         writer = None
         stats = np.zeros_like(totals)
         if not args.no_video:

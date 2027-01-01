@@ -173,7 +173,7 @@ def measure(model, data, net, *, reference=None, on_camera=None, on_frame=None):
     for camera, (w, h) in enumerate(renderer.shapes):
         if w != net.buffer.shape[-1] or not 64 <= h <= net.buffer.shape[-2]:
             raise ValueError(f"Unsupported image shape {w} x {h}")
-        maps = new_maps(renderer.info["cameras"][camera], (w, h))
+        maps = new_maps(renderer.info["cameras"][camera], (w, h), reference_root=root)
         distances = []
         if on_camera:
             on_camera(camera, (renderer.frames, h, w, 3))
