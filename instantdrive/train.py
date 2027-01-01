@@ -235,6 +235,18 @@ def train(args, start_wall, *, retained=None):
     state.release_buffers()
     g.release_training_storage()
     del state
+    if views.body_residual is not None:
+        delta = views.body_residual
+        lengths = torch.linalg.vector_norm(delta[..., :3], dim=-1)
+        active = delta[..., 3] > 0
+        report["smpl_residual"] = {
+            "knots": len(delta),
+            "updated_vertex_knots": int(active.sum()),
+            "max_m": float(lengths.max()),
+            "mean_updated_m": float(lengths.sum() / active.sum().clamp_min(1)),
+        }
+        if float(lengths.max()) > 0.18001:
+            raise RuntimeError("SMPL residual exceeded its displacement limit")
     report["model_bytes"] = snapshot(
         out / "model.pt", meta, scene, views, actors, opt.compact_box_mult, retained=retained
     )

@@ -63,6 +63,21 @@ __device__ __forceinline__ float3 skinVertex(int frame,int i,float3 g) {
     }
     return p;
 }
+// Each SMPL vertex can move relative to its skinned centre. The learned
+// offset lives in the actor frame, so a rigid scene edit moves both together.
+__device__ __forceinline__ int residualSlot(int frame,float& w) {
+    const float t=frame*((ds.residualKnots-1.f)/(ds.frames-1));
+    const int k=min(int(t),ds.residualKnots-2);
+    w=__saturatef(t-k);
+    return k;
+}
+__device__ __forceinline__ float3 residualPoint(int frame,int i,float3 p) {
+    float w;
+    const int k=residualSlot(frame,w), stride=6890*ds.bodies;
+    const int idx=k*stride+i-(ds.rigid-stride);
+    const float4 a=ds.residual[idx], b=ds.residual[idx+stride];
+    return mAdd(p,{(1.f-w)*a.x+w*b.x,(1.f-w)*a.y+w*b.y,(1.f-w)*a.z+w*b.z});
+}
 __global__ void prepareMotion(Cameras cams,const float3* xyz) {
     if(pair_overflow::overflowed()) return;
     int4 range=ds.ranges[blockIdx.x];
@@ -82,7 +97,10 @@ __global__ void prepareMotion(Cameras cams,const float3* xyz) {
             p=warpField<false>(id,1,driveFrame(uid),xy.x,p);
             p=warpField<false>(id,2,driveFrame(uid),xy.y,p);
         }
-    } else p=skinVertex<false>(driveFrame(uid),i,{});
+    } else {
+        p=skinVertex<false>(driveFrame(uid),i,{});
+        if(ds.residualKnots) p=residualPoint(driveFrame(uid),i,p);
+    }
     ds.live[u]={p.x,p.y,p.z,z};
 }
 __global__ void motionAdjoint(Cameras cams) {
@@ -118,6 +136,59 @@ __global__ void motionAdjoint(Cameras cams) {
         #pragma unroll
         for(int x=16;x;x>>=1) v+=__shfl_down_sync(FULL,v,x);
         if((threadIdx.x&31)==0 && v!=0.f) atomicAdd(grad+j,v);
+    }
+}
+
+// An independent additive branch has the same local force as the skinned
+// centre. One thread owns each vertex. Combine common knots across both
+// views before updating either moment, including stereo at one timestamp.
+__device__ __forceinline__ void residualAdam(int idx,float3 g) {
+    if(g.x==0.f && g.y==0.f && g.z==0.f) return;
+    float4 p=ds.residual[idx],m=ds.residualMean[idx],v=ds.residualVariance[idx];
+    const float lr=ds.fieldLR*decay(),corr=correction(++p.w);
+    p.x-=adam(g.x,m.x,v.x,lr,corr,1e-10f);
+    p.y-=adam(g.y,m.y,v.y,lr,corr,1e-10f);
+    p.z-=adam(g.z,m.z,v.z,lr,corr,1e-10f);
+    // Project each knot onto a ball in metres. Linear interpolation respects
+    // the same bound and the body cannot detach arbitrarily from its rig.
+    const float sq=p.x*p.x+p.y*p.y+p.z*p.z;
+    if(sq>.18f*.18f) {
+        float s=.18f*rsqrtf(sq);
+        p.x*=s; p.y*=s; p.z*=s;
+    }
+    ds.residual[idx]=p; ds.residualMean[idx]=m; ds.residualVariance[idx]=v;
+}
+template<int B>
+__global__ void residualStep(Cameras cams) {
+    if(pair_overflow::overflowed()) return;
+    const int v=blockIdx.x*blockDim.x+threadIdx.x, count=ds.bodies*6890;
+    if(v>=count) return;
+    const int i=ds.rigid-count+v,id=ds.cars+ds.fields+v/6890;
+    int slot[B]; float w[B]; float3 g[B];
+    #pragma unroll
+    for(int b=0;b<B;b++) {
+        slot[b]=-1;
+        if(!mActive(cams.uid(b),id)) continue;
+        g[b]=ds.itemGrad[2*(b*ds.rigid+i)];
+        if(g[b].x!=0.f || g[b].y!=0.f || g[b].z!=0.f)
+            slot[b]=residualSlot(driveFrame(cams.uid(b)),w[b]);
+    }
+    #pragma unroll
+    for(int b=0;b<B;b++) {
+        if(slot[b]<0) continue;
+        #pragma unroll
+        for(int j=0;j<2;j++) {
+            const int k=slot[b]+j;
+            if(b && slot[0]>=0 && unsigned(k-slot[0])<2u) continue;
+            float3 total={};
+            #pragma unroll
+            for(int r=0;r<B;r++) {
+                if(slot[r]<0 || unsigned(k-slot[r])>=2u) continue;
+                const float a=k==slot[r] ? 1.f-w[r] : w[r];
+                total=mAdd(total,{a*g[r].x,a*g[r].y,a*g[r].z});
+            }
+            residualAdam(k*count+v,total);
+        }
     }
 }
 

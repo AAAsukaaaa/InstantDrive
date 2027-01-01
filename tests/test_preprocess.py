@@ -52,6 +52,30 @@ class RawInputs(unittest.TestCase):
         actor[2, 3] = -3
         self.assertFalse(regions(view, [box], moving, view.size).any())
 
+    def test_pushables_are_optional_and_keep_existing_instance_ids(self):
+        name = "movable_object.pushable_pullable"
+        self.assertIsNone(category(name))
+        self.assertEqual(category(name, True), "Pushable")
+        self.assertIsNone(category("movable_object.barrier", True))
+        frames = []
+        for t in range(2):
+            world = np.eye(4)
+            world[0, 3] = t
+            vertical = np.eye(4)
+            vertical[2, 3] = t
+            frames.append(
+                SimpleNamespace(
+                    boxes=[
+                        Box("push", "Pushable", world, [0.6, 0.5, 0.8], False),
+                        Box("walker", "Pedestrian", world, [0.5, 0.5, 1.7], None),
+                        Box("jitter", "Pushable", vertical, [0.5, 0.5, 0.9], False),
+                    ]
+                )
+            )
+        items, moving = tracks(frames)
+        self.assertEqual(items[0]["id"], "walker")
+        self.assertEqual(moving, {"push", "walker"})
+
     def test_range_image_and_deskew(self):
         sensor = SimpleNamespace(
             extrinsic=SimpleNamespace(transform=np.eye(4).ravel()), angles=[], low=-0.2, high=0.2

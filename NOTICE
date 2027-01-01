@@ -23,5 +23,11 @@ InstantDrive v0.3.0 includes raw-data conversion, six-camera scheduling,
 editable layers and an extended contributor representation in CUDA.
 The module for nuScenes reads separately supplied metadata and keyframes.
 
+4DHumans / HMR2, Copyright (c) 2023 UC Regents, Shubham Goel
+https://github.com/shubham-goel/4D-Humans
+MIT License. See licenses/4DHumans.txt for the permission notice.
+instantdrive/hmr2.py implements inference for the ViT-H backbone and
+transformer SMPL head. Model weights and SMPL data are not distributed.
+
 Waymo and nuScenes data, third-party models, body templates and poses are
 provided separately by users. Their respective terms apply to those assets.

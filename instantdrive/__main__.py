@@ -76,6 +76,15 @@ def parser():
     prep.add_argument("--output", "-o", type=Path, required=True, help="Parent directory for new scenes")
     prep.add_argument("--segformer", type=Path, required=True, help="Cityscapes SegFormer-B5 .pth")
     prep.add_argument(
+        "--hmr2", type=Path, help="Estimate moving pedestrians with a local 4DHumans HMR2 ViT-H checkpoint"
+    )
+    prep.add_argument("--pose-batch", type=int, default=32, help="Maximum people per HMR2 CUDA batch")
+    prep.add_argument(
+        "--include-pushables",
+        action="store_true",
+        help="Retain movable pushable/pullable tracks in nuScenes",
+    )
+    prep.add_argument(
         "--mask-width", type=int, help="Segmentation width, multiple of 32 (Waymo 1280, nuScenes 960)"
     )
     prep.add_argument("--batch", type=int, default=12, help="Maximum number of images per CUDA batch")
@@ -118,6 +127,12 @@ def parser():
         "--smpl-model",
         type=Path,
         help="Optional trusted neutral SMPL .pkl. Also loads trusted humanpose/smpl.pkl.",
+    )
+    fit.add_argument(
+        "--smpl-residual-knots",
+        type=int,
+        default=0,
+        help="Enable learned post-skinning XYZ offsets, 2..128 time knots (0 disables)",
     )
     fit.add_argument(
         "--verify",
@@ -245,6 +260,8 @@ def main():
             raise FileExistsError(f"Refusing to overwrite a nonempty run directory: {args.output}")
         if args.smpl_model:
             args.smpl_model = args.smpl_model.resolve(strict=True)
+        if args.smpl_residual_knots and (not args.smpl_model or not 2 <= args.smpl_residual_knots <= 128):
+            raise ValueError("SMPL residuals require --smpl-model and 2..128 temporal knots")
         if args.input_cache:
             args.input_cache = args.input_cache.expanduser().resolve()
             if args.smpl_model:

@@ -661,6 +661,9 @@ void driveUpdate(int B,const float* views,CameraImageIndices ids,int P,const uns
     const Cameras cam{views,ids,B};
     if(host.fields || host.bodies)
         launch_graph::launchOrRecord(stream,record,motionAdjoint,dim3(host.chunks,B),dim3(128),0u,cam);
+    if(host.residualKnots)
+        launch_graph::launchOrRecord(stream,record,B==1 ? residualStep<1> : residualStep<2>,
+                                     dim3((host.bodies*6890+127)/128),dim3(128),0u,cam);
     launch_graph::launchOrRecord(stream,record,actorStep,dim3(host.actors,B),dim3(32),0u,cam);
     if(host.fields)
         launch_graph::launchOrRecord(stream,record,fieldStep,dim3((3*host.knots*host.axes*host.fields+255)/256),dim3(256),0u);

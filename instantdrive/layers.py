@@ -100,12 +100,16 @@ def _save_track(root, state, j, original):
             np.savez(root / record["deformation"], field=tensors["field"][j - cars].numpy())
         else:
             h = j - cars - fields
+            extra = {}
+            if "body_residual" in tensors:
+                extra["body_residual"] = tensors["body_residual"][:, h].numpy()
             np.savez(
                 root / record["deformation"],
                 bones=tensors["bones"][:, h].numpy(),
                 binding=tensors["binding"][h].numpy(),
                 joints=tensors["joints"][h].numpy(),
                 rest_xyz=tensors["xyz"][left:right].numpy(),
+                **extra,
             )
     return record
 
@@ -262,7 +266,10 @@ def _deform(root, record, data, skeleton):
                 "Skinned vertices need their original order and bind positions. "
                 "Edit the trajectory, bindings, bones, appearance or a baked world-space snapshot."
             )
-        return {key: torch.from_numpy(f[key]) for key in ("bones", "joints", "binding")}
+        keys = ["bones", "joints", "binding"]
+        if "body_residual" in f:
+            keys.append("body_residual")
+        return {key: torch.from_numpy(f[key]) for key in keys}
 
 
 def _load_rgb(root, record, knots, data):
@@ -444,7 +451,7 @@ def compose_layers(
             raise ValueError(f"Empty actor {key}. Use enabled=false to remove a track")
         if j >= cars:
             for k, value in _deform(root, record, data, j >= cars + fields).items():
-                aux[k].append(value)
+                aux.setdefault(k, []).append(value)
         if tint:
             colors.append(_load_rgb(root, record, tint, data))
         track["points"] = len(data)
@@ -466,7 +473,9 @@ def compose_layers(
     for k, items in aux.items():
         dtype = torch.int32 if k == "joints" else torch.float32
         tensors[k] = (
-            torch.stack(items, dim=int(k == "bones")) if items else torch.empty(empty[k], dtype=dtype)
+            torch.stack(items, dim=int(k in ("bones", "body_residual")))
+            if items
+            else torch.empty(empty[k], dtype=dtype)
         )
     motion_blocks = sum((len(c) + 127) // 128 for c in chunks)
     state["dimensions"] = [a, cars, fields, bodies, offsets[cars], motion_blocks, knots, axes]

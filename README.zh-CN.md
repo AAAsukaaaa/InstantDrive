@@ -65,6 +65,10 @@ python -m unittest discover -s tests -v
 
 ## 训练与评测
 
+训练时可用 `--smpl-residual-knots 32` 让 SMPL 顶点在骨骼驱动后学习局部位移。nuScenes 预处理可用 `--include-pushables` 保留推拉物体的独立轨迹。两项默认关闭，详见[人体残差与推拉物体](docs/smpl-residual.zh-CN.md)。
+
+从 Waymo 或 nuScenes 原始数据开始时，可在预处理命令中加 `--hmr2 /path/to/hmr2.ckpt`，用 CUDA 按轨迹估计行人的 24 个关节旋转和体型，生成 `humanpose/smpl.pkl`。在训练命令中加 `--smpl-model /path/to/SMPL_NEUTRAL.pkl` 才会使用这些姿态。两项都可省略，权重和模板需自行提供并遵守对应许可。详见[姿态估计与回退条件](docs/preprocessing.zh-CN.md#行人姿态估计)。
+
 ### Linux 服务器
 
 把 `DATA` 改为自己的[五路预处理数据根目录](#使用自己的数据)。每次训练和渲染选择一个新的输出目录。命令使用单张 GPU，编号请按实际空闲卡调整。

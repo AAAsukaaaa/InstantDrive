@@ -2,7 +2,7 @@
 
 [Home](../README.md) · [Deployment](deployment.md) · [Scene editing](editing.md) · [简体中文](preprocessing.zh-CN.md)
 
-Convert a single Waymo Perception v1 TFRecord or the keyframes of nuScenes v1.0. The command writes only the data used by InstantDrive. Existing DriveStudio scenes and five-camera checkpoints remain readable. The raw-data path runs without a DriveStudio checkout, TensorFlow, the nuScenes devkit or a compiled InstantDrive extension.
+Convert a single Waymo Perception v1 TFRecord or the keyframes of nuScenes v1.0. Existing DriveStudio scenes and five-camera checkpoints remain readable. The raw-data path runs without a DriveStudio checkout, TensorFlow, the nuScenes devkit or a compiled InstantDrive extension.
 
 ## Inputs
 
@@ -38,7 +38,7 @@ Use a new destination for each sequence. The output folder contains the original
 python -c "import json,pathlib; d=pathlib.Path('data/processed/scene-0655'); m=json.loads((d/'input_validation.json').read_text(encoding='utf8')); print(m['frames'],m['images'],m['fps']); assert len(list((d/'images').glob('*.jpg')))==m['frames']*len(m['cameras'])==m['images']; assert len(list((d/'lidar').glob('*.npy')))==m['frames']"
 ```
 
-Keep one scene ID in each path, for example `data/processed/scene-0655/images/`. For a smaller GPU use `--batch 2` or `--batch 1` during mask inference. Changing `--mask-width` changes segmentation detail independently of training width. The converter creates no SMPL poses.
+Keep one scene ID in each path, for example `data/processed/scene-0655/images/`. For a smaller GPU use `--batch 2` or `--batch 1` during mask inference. Changing `--mask-width` changes segmentation detail independently of training width. Enable optional [SMPL estimation](#pedestrian-poses) with `--hmr2`.
 
 ## Train, verify and render
 
@@ -59,7 +59,23 @@ python -m instantdrive render outputs/scene-0655 --camera 0 1 2 3 4 5 \
 | 4 | Side right | Back right |
 | 5 | — | Back |
 
-The default video rate follows the dataset. Override it with `render --fps`. A trainable sequence needs a moving track with visible returns. Pedestrians and cyclists use the existing deformable model. The converter does not run external pose estimation or generate SMPL inputs.
+The default video rate follows the dataset. Override it with `render --fps`. A trainable sequence needs a moving track with visible returns or a body prior. Pedestrians and cyclists use the existing deformable model by default.
+
+## Pedestrian poses
+
+Add `--hmr2 /path/to/epoch=35-step=1000000.ckpt` to either raw conversion command. Supply the original [4DHumans](https://github.com/shubham-goel/4D-Humans) HMR2 ViT-H checkpoint. Training separately requires a trusted, licensed neutral SMPL template with 6,890 vertices, 24 joints and ten shape coefficients. Check the applicable model and data terms. Only open trusted files, including generated joblib files. The converter never downloads weights.
+
+```bash
+python -m instantdrive preprocess waymo --data "$RECORD" --scene 100 --segformer "$SEGFORMER" --hmr2 "$HMR2" --pose-batch 32 -o processed
+python -m instantdrive preprocess nuscenes --data "$MINI" --version v1.0-mini --scene all --segformer "$SEGFORMER" --hmr2 "$HMR2" -o processed
+python -m instantdrive train --data processed --scene 100 --profile quality --smpl-model "$SMPL_NEUTRAL" -o runs/body
+python -m instantdrive train --data processed --scene 100 --profile quality -o runs/deform
+```
+
+- The converter uses annotated pedestrian identities and projects each moving box with the camera exposure pose and distortion. Person pixels come from the same SegFormer pass. It chooses one view per track and timestamp using visible height, in-frame area and segmentation coverage. It requires a projected height of 40 native pixels, at least 65% of the box on screen, at least 8% person coverage and some person pixels near the center. Overlap, distant subjects and occlusion can still produce mismatches.
+- JPEG decoding and association run on the CPU. CUDA samples RGB crops and runs the FP16 ViT-H encoder, scaled dot-product attention and FP32 regression head. Lower `--pose-batch` for less VRAM. Pose weights load once per command. The startup timer includes loading, the image timer includes selection, and `pose_inference_and_save_sec` covers the second image read, crops, inference and serialization.
+- `humanpose/smpl.pkl` stores camera-relative rotations, median track shape, selected camera and measured-frame mask. The trainer transforms orientation once and fills gaps in the moving object's coordinates. It requires at least two measurements spanning over 0.5 m of cumulative travel to use SMPL. Remaining pedestrians and cyclists use deformable nodes when LiDAR supports them. Empty scenes produce an empty pose dictionary. Omit `--smpl-model` for the baseline on the same images. Disable `--input-cache` when using SMPL.
+- `humanpose/observations.json` records native image rectangles. Sparse `humanpose/pedestrians` masks at segmentation resolution cover person pixels inside projected moving pedestrian boxes before pose selection. Missing files mean empty masks. These diagnostics are excluded from training. Check `input_validation.json` for measured counts and the training run's `scene.json` for actual SMPLNodes.
 
 ## Processing and timing
 
