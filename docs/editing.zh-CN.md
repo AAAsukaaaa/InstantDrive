@@ -16,7 +16,7 @@
 在项目根目录运行命令。以下示例用 Waymo 066 的轨迹 52。其他数据的 ID 和有效时间段以自己的 `layers.json` 和轨迹表为准。
 
 ```powershell
-python -m instantdrive train --data D:\datasets\waymo_processed --scene 066 --profile turbo960 -o outputs\scene066 --verify
+python -m instantdrive train --data D:\datasets\waymo_processed --scene 066 --profile turbo960 --steps 41400 --layers -o outputs\scene066 --verify
 python -m instantdrive verify outputs\scene066
 python -m instantdrive edit outputs\scene066\layers --actor 52 --camera 0 --frame 144
 ```
@@ -42,6 +42,24 @@ $L = 'outputs/scene066/layers'
 Import-Csv "$L/actors.csv" | Select-Object id,kind,points,frame_ranges,preview_camera,preview_frame
 python -m instantdrive edit $L --actor 52 --frame 144 --camera 0
 ```
+
+### 六相机场景的编辑示例
+
+按[部署教程](deployment.zh-CN.md#按数据来源选择入口)训练 mini 样例后，先看 `layers/actors.csv`。在本次转换的 `scene-0655` 中，车辆 11 在 0 至 40 帧有效，第 0 帧可以从后视相机看到。请以自己的清单为准。以下 Bash 命令先保存原图，再编辑一个独立副本。
+
+```bash
+L=outputs/mini-0655-turbo/layers
+D=outputs/mini-edits
+python -m instantdrive render "$L" --camera 5 --frames 0 1 2 --images --no-video -o "$D/original"
+python -m instantdrive compose "$L" --move 11 0 -0.6 0 --yaw 11 -4 --frame 0 -o "$D/moved"
+python -m instantdrive render "$D/moved" --camera 5 --frames 0 1 2 --images --no-video -o "$D/modified"
+python -m instantdrive export-layers "$D/moved" --frame 0 -o "$D/moved/layers"
+python -m instantdrive export-motion "$D/moved/layers" --only 11 --frames 0 1 2 -o "$D/track11"
+```
+
+对比 `original/000_5.png` 和 `modified/000_5.png`。车辆沿世界坐标 Y 轴平移 −0.6 米，偏航角改变 −4 度。`--frame 0` 选择导出快照的时刻，命令中的平移和旋转应用于整条轨迹。需要随时间变化时请使用关键帧。重新打开 `$L` 可回到原稿，打开 `$D/moved/layers` 可以继续编辑副本。有桌面时可运行 `python -m instantdrive edit "$L" --camera 5 --frame 0 --actor 11`。
+
+相隔 10 帧在 Waymo 中是 1 秒，在 mini 中是 5 秒。nuScenes 的 5 号相机朝后，Waymo 的最大相机编号为 4。`render --fps` 只改变播放速度，不插值轨迹。导出后核对 `dataset`、`camera_count` 和 `fps`。同一份编辑记录应在原始图层上重放，重复应用到副本会使位移叠加。
 
 ## 在预览窗口里编辑
 

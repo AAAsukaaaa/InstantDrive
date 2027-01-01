@@ -1,8 +1,8 @@
 # InstantDrive 部署与重建
 
-[项目主页](../README.zh-CN.md) · [英文版](deployment.md) · [场景编辑](editing.zh-CN.md) · [复测与计时](benchmark-4090.zh-CN.md) · [历史记录](benchmarks.md)
+[项目主页](../README.zh-CN.md) · [英文版](deployment.md) · [场景编辑](editing.zh-CN.md) · [预处理](preprocessing.zh-CN.md) · [复测与计时](validation-v0.3.0.zh-CN.md) · [历史记录](benchmarks.md)
 
-成功部署的标志是训练命令运行完毕、独立进程能重新加载检查点、五路相机都能渲染，并且移动一个实例后可以保存新副本。下面从空环境走到这四项检查。已有项目可从第 3 节开始。
+成功部署的标志是训练命令运行完毕、独立进程能重新加载检查点、五路或六路相机都能渲染，并且移动一个实例后可以保存新副本。下面从空环境走到这四项检查。已有项目可从第 3 节开始。
 
 ## 1. 确认机器与依赖
 
@@ -107,7 +107,7 @@ python -m instantdrive build
 CUDA_VISIBLE_DEVICES="" python -m instantdrive build --arch 8.9
 ```
 
-这一步只确认编译和加载，不能替代实际训练。待 GPU 空闲后运行集成测试，在临时目录使用合成的五路样例检验渲染、训练、保存、编辑和重载。
+这一步只确认编译和加载，不能替代实际训练。待 GPU 空闲后运行集成测试，在临时目录使用合成的五路和六路样例检验渲染、训练、保存、编辑和重载。
 
 ```bash
 CUDA_VISIBLE_DEVICES=0 INSTANTDRIVE_TEST_CUDA=1 python -m unittest discover -s tests -v
@@ -127,11 +127,55 @@ Remove-Item Env:\INSTANTDRIVE_TEST_CUDA
 
 ```bash
 python -m pip wheel --no-deps --no-build-isolation . -w dist
-python -m pip install --no-deps dist/instantdrive-0.2.0-py3-none-any.whl
+python -m pip install --no-deps dist/instantdrive-0.3.0-py3-none-any.whl
 python -m pip check
 ```
 
-## 4. 准备并核对数据
+### 直接安装发布包
+
+从 [v0.3.0 发布页](https://github.com/AAAsukaaaa/InstantDrive/releases/tag/v0.3.0) 将 wheel 和 `SHA256SUMS` 放到同一个新目录。先安装 CUDA 版 PyTorch，再切换到这个目录验证文件并安装。请在源码目录外检查导入位置。
+
+```sh
+python -c "import hashlib,pathlib; p=pathlib.Path('instantdrive-0.3.0-py3-none-any.whl'); a=hashlib.sha256(p.read_bytes()).hexdigest(); assert a==pathlib.Path('SHA256SUMS').read_text().split()[0]; print(a)"
+python -m pip install ./instantdrive-0.3.0-py3-none-any.whl
+python -m pip check
+python -m instantdrive build
+```
+
+wheel 携带可移植源码，仍需本机 CUDA 工具链与 C++ 编译器。运行回归测试、编辑示例和 `tools/` 下的脚本时使用源码仓库。
+
+### 从旧版升级
+
+先保留旧环境与训练结果，在干净的源码目录中升级。需要精确复现时可用 `git fetch --tags` 取得标签，再检出 `v0.3.0`。有本地修改时，请用独立的工作树或新克隆的目录。激活已安装 CUDA 版 PyTorch 的环境后，在源码根目录执行以下命令。
+
+```sh
+python -m pip install -r requirements.txt
+python -m pip install --no-deps --no-build-isolation -e .
+python -m pip check
+python -c "import instantdrive as x; print(x.__file__); assert x.__version__=='0.3.0'"
+python -m instantdrive build --arch 8.9
+```
+
+示例目标是 Ada 架构。其他显卡可在设备可见时省略 `--arch 8.9`，让程序自动选择架构。v0.3.0 的 wheel 包含 CUDA 头文件，构建工具使用 `setuptools>=77.0.3,<81`。旧版五相机推理模型仍可读取。升级后的输入缓存可能需要重新生成。训练请使用新的输出目录。
+
+### 按数据来源选择入口
+
+- 已有 `waymo_processed/066/images/` 这样的 DriveStudio 五路数据时，直接按下一节核对目录，场景号只出现一次。
+- 处理 Waymo v1 TFRecord 时，另装 `python -m pip install "protobuf>=4.25,<7" "google-crc32c>=1.5,<2"`，也可在安装项目时选择 `".[waymo]"`。读取旧版压缩点云可选装 `python -m pip install "isal>=1.7,<2"`。
+- 两种原始数据转换都需要自备 SegFormer-B5 分割权重。格式、版本和转换方法见[预处理教程](preprocessing.zh-CN.md)。数据和权重请保存在 Git 之外。nuScenes 转换完会记录六相机标定与帧率，直接运行下面的示例，跳过下一节的五路数量检查。
+
+```bash
+N=data/processed
+S=scene-0655
+R=outputs/mini-0655-turbo
+python -m instantdrive train --data "$N" --scene "$S" --profile turbo960 --steps 41400 --verify --layers -o "$R"
+python -m instantdrive verify "$R"
+python -m instantdrive render "$R" --camera 0 1 2 3 4 5 --width 960 --evaluate "$N" --detailed-metrics --no-video -o "$R/metrics"
+```
+
+以上命令以 960 × 540 重建一个 2 Hz 六相机场景。显存充足时可改为 `--profile quality --full-resolution`。单独使用 `quality` 会保留 649 步低分辨率预热。不同配置的时间、图像质量与深度误差见[验证报告](validation-v0.3.0.zh-CN.md)。
+
+## 4. 核对已有 Waymo 五路数据
 
 以下目录名可以自行指定。示例场景编号为本地预处理索引。`--data` 指向包含 `000` 和 `066` 的父目录，同时传 `--scene 066`。也可直接传 `--data /datasets/waymo_processed/066` 并省略 `--scene`。不要把 `066/066` 当作默认层级。
 
@@ -152,7 +196,7 @@ waymo_processed/
 ```
 
 - 五路相机编号依次为前、左前、右前、左侧和右侧。帧号从 000 连续递增。每个时刻需有 5 张图、相机对应的天空和动态掩码、一个自车姿态和一帧激光点。
-- 位姿为 4×4，内参顺序为 `fx fy cx cy k1 k2 p1 p2 k3`。每条激光记录含 14 个 float32，下标 3 至 5 为自车系 XYZ，单位米。支持 `.bin` 或 `.bin.gz`。
+- 位姿为 4×4，内参顺序为 `fx fy cx cy k1 k2 p1 p2 k3`。每条激光记录含 14 个 float32，下标 3 至 5 为自车系 XYZ，单位米。旧版支持 `.bin` 或 `.bin.gz`。本项目转换的 `.npy` 仅存三列 XYZ，需保留 `input_validation.json`。
 - 优先读取 `fine_dynamic_masks/all`，其次是 `dynamic_masks/all`。同级的 `human` 可选。程序按图像实际尺寸缩放内参并去畸变。若有 `input_validation.json`，实际帧数、图像数和点数需匹配。
 - 至少需要一个有可用激光点或人体先验的运动目标。请区分未建模、当前帧无标注和投影到画面外三种情况。
 - 仅在指定 `--smpl-model` 时读取人体姿态。仅加载可信的授权模板和姿态文件。不要把数据、权重、人体文件或派生的场景上传到公开仓库。
@@ -221,6 +265,16 @@ foreach ($S in '000', '066') {
 - 反复拟合同一场景时可加 `--input-cache /data/private/instantdrive_cache`。不要把缓存放在场景或运行输出内。缓存按数据位置、文件名、大小、修改时间、解码与采样设置等区分，不能替代完整内容校验。原地修改后若保留大小和时间戳，请使用新的缓存目录。只复用可信的本地缓存。`--smpl-model` 和输入缓存不能同时使用。
 - `--max-actor-scale 0.65` 在训练中限制动态高斯的单轴标准差，单位米。这个选择会改变画质和编辑外观。建议先在保存副本上试用尺度笔刷。
 
+### 核对 RGB 显存和实际进度
+
+`--profile turbo960 --rgb-storage auto` 在总显存不超过 12 GiB、或放下原始 RGB 后剩余不足 8 GiB 时启用无损打包。其余情况直接保留原始字节。大显存机器可用 `--rgb-storage packed` 强制尝试打包。若某组图像打包后更大，会自动保留原始格式。`raw` 要求有足够显存放下所有原始目标图。这两个手动选项只适用于 `turbo960`。8 GB 设备建议先用默认值。加 `--verify` 时会解码打包数据并逐字节核对。
+
+```sh
+python -c "import json,sys; d=json.load(open(sys.argv[1],encoding='utf8')); print({k:d[k] for k in ('rgb_storage','packed_frames','checked_rgb_frames','raw_rgb_bytes','target_rgb_bytes','peak_allocated_bytes','updates_verified','finite_faults')})" outputs/mini-0655-turbo/train.json
+```
+
+`peak_allocated_bytes` 统计 PyTorch 张量分配，整卡占用另看 `nvidia-smi`。启动空闲显存不足、CUDA 内存分配失败和旧版 contributor 容量异常的处理方法不同。如果日志指向 contributor，请按[修复说明](contributor-overflow.zh-CN.md)升级并重编译，以原来的点数预算重试。
+
 ## 6. 验收输出
 
 | 文件 | 核对方法 |
@@ -229,11 +283,11 @@ foreach ($S in '000', '066') {
 | `settings.json` | 实际 `profile`、学习率、批次、分辨率调度、种子 |
 | `train.json` | `training_width=960`、`updates_verified=steps=41400`、`finite_faults=0`。全程原分辨率还应有 `pixel_sampling.warmup_views=0` 和 `distinct_views=all_views` |
 | `model.pt` | 推理用检查点，可独立加载。它不含恢复优化器所需的全部状态 |
-| `reference.npz`、`verify.json` | 加 `--verify` 后保存参考图，再单独执行 `verify`。五相机应有 15 张图，`passed=true`，最坏视图的平均绝对误差低于 0.0001 |
+| `reference.npz`、`verify.json` | 加 `--verify` 后保存参考图，再单独执行 `verify`。Waymo 五路应有 15 张图，nuScenes 六路应有 18 张图，`passed=true`，最坏视图的平均绝对误差低于 0.0001 |
 | `layers/` | 下面包含 `static.ply`、`actors/`、`actors.csv`、`layers.json`、`environment.pt` 和单帧 `dynamic.ply` |
 | `metrics/render.json`、`metrics/frame_metrics.csv` | 按相机和整场景汇总的分数与逐视角明细 |
 
-计时使用 `training_sec` 对比训练，`wall_sec` 比较运行到保存模型的累计时间，`wall_with_layers_sec` 比较交付可编辑图层所需的累计时间。这些列有重叠，不能相加。`--verify` 在写出检查点后生成 15 张参考图，因此写参考图会增加 `wall_with_layers_sec`，不会增加 `wall_sec`。完整读回、评分、视频和首次编译单独计算。
+计时使用 `training_sec` 对比训练，`wall_sec` 比较运行到保存模型的累计时间，`wall_with_layers_sec` 比较交付可编辑图层所需的累计时间。这些列有重叠，不能相加。`--verify` 在写出检查点后按每路 3 个时刻生成参考图，因此写参考图会增加 `wall_with_layers_sec`，不会增加 `wall_sec`。完整读回、评分、视频和首次编译单独计算。
 
 下面的 Bash 示例假定 `RUN` 指向刚生成的 066 运行目录。
 
@@ -253,7 +307,7 @@ python -m instantdrive render "$RUN" --camera 0 --width 960 --offset 1 -o "$RUN/
 | 找不到 `nvcc`、`cl.exe` 或宿主编译器 | 先核对当前终端的 PATH、`CUDA_HOME`、Windows 的 `CUDA_PATH` 和 C++ 工具链，再执行 `build --verbose` |
 | 扩展编译中断或内存不足 | 先检查是否有其他编译进程。用较小 `MAX_JOBS` 和新的 `INSTANTDRIVE_BUILD_DIR` 重试。不要删除其他任务的构建目录 |
 | 刚启动就提示显存不足 | 看空闲显存和同卡任务。指定空闲卡或改用 `turbo960`。修改 `--workers` 只影响 CPU 侧 |
-| 找不到文件或相机数不匹配 | 先核对场景根目录、编号、连续帧、五路图像、标定和掩码，再检查 `input_validation.json` |
+| 找不到文件或相机数不匹配 | 先核对场景根目录、编号、连续帧、五路或六路图像、标定和掩码，再检查 `input_validation.json` |
 | `verify` 提示没有参考图 | 训练时需加 `--verify`，并保留同一次生成的 `model.pt` 和 `reference.npz` |
 | 服务器提示没有 `DISPLAY` | 用命令行导出和渲染，或把完整图层目录带到有图形界面和 CUDA 的电脑。见[场景编辑教程](editing.zh-CN.md) |
 | 输出目录非空 | 传入新的输出路径。检查点、指标、视频和导出图层各自使用独立子目录 |

@@ -1,5 +1,7 @@
 # Reference measurements
 
+> Historical measurements through v0.2.0. See the [v0.3.0 validation report](validation-v0.3.0.md) for the current protocol.
+
 ## 960 pixels from update 1 on an RTX 4090
 
 See [the three-seed comparison](benchmark-4090.md) or [中文复测报告](benchmark-4090.zh-CN.md) for 24 matched-width fits and four supplementary warmup controls. The [28 individual records](benchmarks/rtx4090/runs.csv), [camera means](benchmarks/rtx4090/camera_means.csv) and [paired changes](benchmarks/rtx4090/paired_frames.csv) are available as CSV. To reproduce the main comparison without a GPU, run `python tools/compare_4090.py` from the repository root.

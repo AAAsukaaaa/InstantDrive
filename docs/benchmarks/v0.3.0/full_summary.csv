@@ -1,0 +1,9 @@
+scene,profile,resolution,points,first_step_max,original_tag_overflow,old_overflow,old_first_crossing,old_raw_at_cross,new_first_crossing,new_raw_at_cross,new_step_of_max,peak_ordinal,peak_candidates,camera,frame,pixel_x,pixel_y,steps_past_old_limit,updates,finite_faults,reload_mae,ordinal_mismatches,outside_tile_range,all_pixels,mismatched_ordinals,mismatched_t_bits,high_pixels,retry_slots,larger_speculative_max,first_camera,first_frame,first_x,first_y,first_tile_x,first_tile_y,first_max_range,cross_camera,cross_frame,cross_x,cross_y,cross_tile_x,cross_tile_y
+066,quality,native,987989,2834,,False,,,,,1275,4152,4296,4,197,263,126,0,41400,0,0.0,0,0,28051485120,0,0,0,0,0,0,0,176,328,11,41,2834,,,,,,
+295,laptop,stock,302659,43152,True,True,358,135454,358,135094,358,135094,135098,0,3,166,104,1,16000,0,0.0,0,0,4329173120,0,0,22,0,0,0,0,160,108,10,13,43152,0,3,166,104,10,13
+295,quality,stock,903948,100684,True,True,254,142549,254,142878,575,238957,239224,0,12,252,162,47,41400,0,0.0,0,0,27524129280,0,0,1256,3,1,0,0,240,162,15,20,100688,0,2,251,162,15,20
+731,laptop,stock,316800,51156,False,False,,,,,513,125646,132154,0,7,176,106,0,16000,0,0.0,0,0,4329173120,0,0,0,0,0,0,0,160,106,10,13,51156,,,,,,
+731,quality,stock,942952,121174,True,True,178,133346,178,133395,599,210920,211299,0,8,232,160,24,41400,0,0.0,0,0,27524129280,0,0,1197,3,1,0,0,264,160,16,20,121188,0,12,232,160,14,20
+779,laptop,stock,316877,55019,True,True,360,138028,360,138041,504,140313,140324,0,6,164,113,6,16000,0,0.0,0,0,4331792000,0,0,104,0,0,0,0,160,112,10,14,55019,0,3,163,112,10,14
+779,quality,stock,946277,98327,True,True,356,132618,356,132616,614,196643,285499,0,0,244,168,28,41400,0,0.0,0,0,27528100800,0,0,819,1,0,0,0,243,170,15,21,116955,0,20,256,173,16,21
+scene-0655,quality,stock,739201,74590,,True,179,150633,179,150650,1566,370931,371107,5,39,511,288,2604,41400,0,0.0,0,0,26607139200,0,0,53104,2,0,0,0,238,144,14,18,74590,5,40,255,146,15,18

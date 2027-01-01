@@ -9,7 +9,7 @@ The editable unit is a complete `layers/` directory. It contains a world-space b
 In PowerShell, train a new scene or use an existing checkpoint. Every output should be new.
 
 ```powershell
-python -m instantdrive train --data D:\datasets\waymo_processed --scene 066 --profile turbo960 -o outputs\scene066 --verify
+python -m instantdrive train --data D:\datasets\waymo_processed --scene 066 --profile turbo960 --steps 41400 --layers -o outputs\scene066 --verify
 python -m instantdrive verify outputs\scene066
 python -m instantdrive edit outputs\scene066\layers --actor 52 --camera 0 --frame 144
 ```
@@ -29,6 +29,24 @@ python -m instantdrive edit $L --actor 52 --frame 144 --camera 0
 ```
 
 Read `actors.csv` to locate the actor's ID and active ranges. For example, `10..28 35..46` excludes frames 29 through 34. The preview frame and camera are suggestions based on the projected center, which can be occluded. In our 000 sequence, track 54 appears in frames 166–197. Frame 190 on camera 0 is a good start. In our 066 sequence, use vehicle 52 on camera 0 at frame 144. IDs depend on your data. The CSV is a lookup table. Change the source files or use the editor to modify the scene.
+
+### Edit a six-camera sequence
+
+After [training the mini example](deployment.md#choose-a-data-path), check `layers/actors.csv`. In this conversion of `scene-0655`, the vehicle with ID 11 is active on frames 0 through 40. It is visible in the rear camera at frame 0. IDs depend on the input. Substitute a valid track, camera and time range if your CSV differs. In Bash, compare the same original and edited views.
+
+```bash
+L=outputs/mini-0655-turbo/layers
+D=outputs/mini-edits
+python -m instantdrive render "$L" --camera 5 --frames 0 1 2 --images --no-video -o "$D/original"
+python -m instantdrive compose "$L" --move 11 0 -0.6 0 --yaw 11 -4 --frame 0 -o "$D/moved"
+python -m instantdrive render "$D/moved" --camera 5 --frames 0 1 2 --images --no-video -o "$D/modified"
+python -m instantdrive export-layers "$D/moved" --frame 0 -o "$D/moved/layers"
+python -m instantdrive export-motion "$D/moved/layers" --only 11 --frames 0 1 2 -o "$D/track11"
+```
+
+Compare `original/000_5.png` and `modified/000_5.png`. The move translates the track by −0.6 m along world Y and changes its yaw by −4 degrees. Here `--frame 0` selects the baked snapshot. To vary the transform over time, use keyframes. Open the untouched `$L` to start over, or open `$D/moved/layers` to continue. For an interactive session, run `python -m instantdrive edit "$L" --camera 5 --frame 0 --actor 11`.
+
+The same time index means different durations. Ten intervals span 1 s for Waymo and 5 s for mini. Camera 5 is rear-facing on nuScenes. Waymo ends at camera 4. `render --fps` changes playback speed. It does not resample trajectories or add observations. Review the `dataset`, `camera_count` and `fps` fields in new exports. Use the unmodified source when replaying the same edit log to avoid applying an edit twice.
 
 ## 2. Use the desktop editor
 

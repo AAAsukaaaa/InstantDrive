@@ -1,5 +1,5 @@
 InstantDrive
-Copyright 2026 InstantDrive contributors
+Copyright 2026-2027 InstantDrive contributors
 
 This distribution includes code adapted from the following projects.
 
@@ -19,5 +19,9 @@ MIT License. The complete copyright and permission notice is in
 licenses/DriveStudio.txt. Adaptations include Waymo coordinate conventions,
 track selection, camera and mask handling, and optional body initialization.
 
-Waymo data, third-party models, body templates and precomputed poses are
+InstantDrive v0.3.0 includes raw-data conversion, six-camera scheduling,
+editable layers and an extended contributor representation in CUDA.
+The module for nuScenes reads separately supplied metadata and keyframes.
+
+Waymo and nuScenes data, third-party models, body templates and poses are
 provided separately by users. Their respective terms apply to those assets.

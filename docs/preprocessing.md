@@ -1,5 +1,7 @@
 # CUDA preprocessing for InstantDrive
 
+[Home](../README.md) · [Deployment](deployment.md) · [Scene editing](editing.md) · [简体中文](preprocessing.zh-CN.md)
+
 Convert a single Waymo Perception v1 TFRecord or the keyframes of nuScenes v1.0. The command writes only the data used by InstantDrive. Existing DriveStudio scenes and five-camera checkpoints remain readable. The raw-data path runs without a DriveStudio checkout, TensorFlow, the nuScenes devkit or a compiled InstantDrive extension.
 
 ## Inputs
@@ -23,19 +25,29 @@ mkdir -p data/nuscenes_raw
 tar -xzf /datasets/v1.0-mini.tgz -C data/nuscenes_raw --no-same-owner \
     --exclude='*sweeps/*' --wildcards '*/CAM_*/*.jpg' '*/LIDAR_TOP/*.bin' '*v1.0-mini/*.json'
 python -m instantdrive preprocess nuscenes --data data/nuscenes_raw \
-    --scene scene-0061 --segformer "$weights" --output data/processed
+    --scene scene-0655 --segformer "$weights" --output data/processed
 ```
 
 Use `--scene all` with a fresh output root to process every scene in the version with one model load and one scan of the metadata. For trainval, add `--version v1.0-trainval` and provide the corresponding extracted files. Only mini was tested. Keyframes have 2 Hz annotations. Intermediate sweeps, radar and unannotated test data are outside this path.
 
+## Check the converted scene
+
+Use a new destination for each sequence. The output folder contains the original JPEGs, per-frame ego poses, calibration, `lidar/*.npy` with float32 XYZ in metres, masks, tracks and `input_validation.json`. Keep the metadata in the scene directory. It identifies the camera layout, LiDAR format, dataset and frame rate. The older DriveStudio `.bin` and `.bin.gz` point records have 14 columns. Do not rename either format to the other. A Waymo v2 Parquet export requires a separate conversion.
+
+```sh
+python -c "import json,pathlib; d=pathlib.Path('data/processed/scene-0655'); m=json.loads((d/'input_validation.json').read_text(encoding='utf8')); print(m['frames'],m['images'],m['fps']); assert len(list((d/'images').glob('*.jpg')))==m['frames']*len(m['cameras'])==m['images']; assert len(list((d/'lidar').glob('*.npy')))==m['frames']"
+```
+
+Keep one scene ID in each path, for example `data/processed/scene-0655/images/`. For a smaller GPU use `--batch 2` or `--batch 1` during mask inference. Changing `--mask-width` changes segmentation detail independently of training width. The converter creates no SMPL poses.
+
 ## Train, verify and render
 
 ```sh
-python -m instantdrive train --data data/processed --scene scene-0061 --profile quality \
-    --output outputs/scene-0061 --verify
-python -m instantdrive verify outputs/scene-0061
-python -m instantdrive render outputs/scene-0061 --camera 0 1 2 3 4 5 \
-    --evaluate data/processed --output outputs/scene-0061/views
+python -m instantdrive train --data data/processed --scene scene-0655 --profile quality --full-resolution --steps 41400 --layers \
+    --output outputs/scene-0655 --verify
+python -m instantdrive verify outputs/scene-0655
+python -m instantdrive render outputs/scene-0655 --camera 0 1 2 3 4 5 \
+    --width 960 --evaluate data/processed --detailed-metrics --no-video --output outputs/scene-0655/views
 ```
 
 | Camera ID | Waymo | nuScenes |

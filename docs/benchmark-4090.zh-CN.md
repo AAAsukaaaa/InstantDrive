@@ -1,5 +1,7 @@
 # 单卡 RTX 4090 复测 · Waymo 000 与 066
 
+> 此页保留 v0.2.0 及更早版本的测量。当前版本请看 [v0.3.0 验证报告](validation-v0.3.0.zh-CN.md)。
+
 [项目主页](../README.zh-CN.md) · [部署教程](deployment.zh-CN.md) · [编辑教程](editing.zh-CN.md) · [28 次记录](benchmarks/rtx4090/runs.csv) · [English](benchmark-4090.md)
 
 **960 像素宽，41,400 次更新，五相机全时序。** 主实验在同一张卡上重新训练旧版和新版。每个配置、每个场景各测三次，共 24 次。另做 4 次默认预热对照。旧版采用 [v0.1.0 代码](https://github.com/AAAsukaaaa/InstantDrive/commit/9a6984470c517861e347ff4f2b87787fe9d7fcd6)，去除原本的 649 步半分辨率预热，确保主实验从第一步起都是 960 宽。

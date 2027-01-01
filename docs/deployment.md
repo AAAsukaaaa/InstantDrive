@@ -1,6 +1,6 @@
 # Deployment and reconstruction
 
-[Home](../README.md) · [中文](deployment.zh-CN.md) · [Editing](editing.md) · [RTX 4090 protocol](benchmark-4090.md) · [Earlier measurements](benchmarks.md)
+[Home](../README.md) · [中文](deployment.zh-CN.md) · [Editing](editing.md) · [Preprocessing](preprocessing.md) · [Results](validation-v0.3.0.md) · [Earlier measurements](benchmarks.md)
 
 Use a fresh environment, build the extension, run the GPU checks, then fit and reload a real sequence. All commands assume the repository root unless a different path is shown. Replace example paths and GPU indices with your own.
 
@@ -120,11 +120,55 @@ Remove-Item Env:\INSTANTDRIVE_TEST_CUDA
 
 ```bash
 python -m pip wheel --no-deps --no-build-isolation . -w dist
-python -m pip install --no-deps dist/instantdrive-0.2.0-py3-none-any.whl
+python -m pip install --no-deps dist/instantdrive-0.3.0-py3-none-any.whl
 python -m pip check
 ```
 
 Install the wheel in a fresh environment with the runtime dependencies already installed and adapt its filename to the generated version. Verify imports outside the source tree. The wheel includes C++/CUDA source, Python modules and license files. Compile the extension on the target system.
+
+### Install the release wheel
+
+Download the wheel and `SHA256SUMS` from [v0.3.0](https://github.com/AAAsukaaaa/InstantDrive/releases/tag/v0.3.0) into one fresh directory. With CUDA-enabled PyTorch already installed, verify the file and install the wheel from that directory. Run outside a cloned source tree to check the installed package.
+
+```sh
+python -c "import hashlib,pathlib; p=pathlib.Path('instantdrive-0.3.0-py3-none-any.whl'); a=hashlib.sha256(p.read_bytes()).hexdigest(); assert a==pathlib.Path('SHA256SUMS').read_text().split()[0]; print(a)"
+python -m pip install ./instantdrive-0.3.0-py3-none-any.whl
+python -m pip check
+python -m instantdrive build
+```
+
+The wheel contains portable source. CUDA compilation still uses your local toolkit and host compiler. Use the source checkout for tests, sample edits and scripts under `tools/`.
+
+### Upgrade an existing checkout
+
+Keep the environment and current outputs until a new run verifies. Use a clean source checkout. For a pinned install, fetch tags and check out `v0.3.0`. If you have local changes, use a separate working tree or clone. From the selected source root and an activated CUDA environment, run the following commands.
+
+```sh
+python -m pip install -r requirements.txt
+python -m pip install --no-deps --no-build-isolation -e .
+python -m pip check
+python -c "import instantdrive as x; print(x.__file__); assert x.__version__=='0.3.0'"
+python -m instantdrive build --arch 8.9
+```
+
+The example target is Ada. Omit `--arch 8.9` for automatic selection on a different visible GPU. Version 0.3.0 packages its CUDA headers and uses `setuptools>=77.0.3,<81`. Existing five-camera inference checkpoints retain their format. An input cache may require one fresh preparation. A complete output directory is never reused for a new fit.
+
+### Choose a data path
+
+- Already have a five-camera DriveStudio sequence such as `waymo_processed/066/images/`? Skip conversion and use the Waymo check below.
+- For a Waymo v1 TFRecord, install `python -m pip install "protobuf>=4.25,<7" "google-crc32c>=1.5,<2"`. With dependencies resolved you can also install `".[waymo]"`. For faster legacy gzip decoding, `python -m pip install "isal>=1.7,<2"` is optional.
+- Both raw converters need a user-supplied SegFormer-B5 checkpoint. Read [preprocessing](preprocessing.md) for layout, versions and commands. Do not add the checkpoint or dataset to Git. For nuScenes, the converted folder carries its own six-camera metadata. Use the next example after conversion and skip the five-camera count check.
+
+```bash
+N=data/processed
+S=scene-0655
+R=outputs/mini-0655-turbo
+python -m instantdrive train --data "$N" --scene "$S" --profile turbo960 --steps 41400 --verify --layers -o "$R"
+python -m instantdrive verify "$R"
+python -m instantdrive render "$R" --camera 0 1 2 3 4 5 --width 960 --evaluate "$N" --detailed-metrics --no-video -o "$R/metrics"
+```
+
+These commands run one 2 Hz scene at 960 × 540. Default `quality` starts with 649 warmup steps. Use `--profile quality --full-resolution` for a larger, full-width model. The [results](validation-v0.3.0.md) compare time, image quality and range error.
 
 ## 3. Check processed Waymo inputs
 
@@ -146,7 +190,7 @@ waymo_processed/
 
 Pass the directory containing `000` and `066` to `--data` and supply `--scene 066`, or point `--data` directly at the leaf directory containing `ego_pose` and omit the scene argument. Frame numbers start at 000 and must be contiguous.
 
-Each timestamp needs an ego pose, five calibrated camera images, sky and moving-object masks and a LiDAR frame. Per-camera extrinsics and per-frame poses are 4×4 matrices. Intrinsic files use `fx fy cx cy k1 k2 p1 p2 k3`. Each LiDAR record has 14 float32 values. Zero-based columns 3–5 are the ego-frame XYZ return in metres. Both `.bin` and `.bin.gz` are accepted.
+Each timestamp needs an ego pose, five calibrated camera images, sky and moving-object masks and a LiDAR frame. Per-camera extrinsics and per-frame poses are 4×4 matrices. Intrinsic files use `fx fy cx cy k1 k2 p1 p2 k3`. Each legacy LiDAR record has 14 float32 values. Zero-based columns 3–5 are the ego-frame XYZ return in metres. Both `.bin` and `.bin.gz` are accepted. The built-in converter writes XYZ-only `.npy` arrays with `input_validation.json`.
 
 The loader prefers `fine_dynamic_masks/all` and falls back to `dynamic_masks/all`. The corresponding `human` folder is optional. Image sizes determine the resized intrinsics. At least one moving track must have usable returns or an eligible body prior. If present, `input_validation.json` must agree with the observed counts.
 
@@ -215,6 +259,16 @@ foreach ($S in '000', '066') {
 - Use `--input-cache /path/to/private-cache` for repeated fits without SMPL. Use a trusted cache outside the data and output directories. The key includes paths, sizes, modification times, seed, dimensions and decoding settings. Pick a new cache if source contents change without a corresponding metadata change. The optimizer still starts from scratch.
 - `--max-actor-scale 0.65` limits the standard deviation along each actor Gaussian axis to 0.65 metres. This can change quality. You can also adjust a small selection in the editor after training.
 
+### Check RGB memory and training progress
+
+`--profile turbo960 --rgb-storage auto` selects lossless packing on devices up to 12 GiB, or if raw targets would leave less than 8 GiB free at startup. Other devices keep raw RGB. Use `--rgb-storage packed` to request the memory-saving path on a larger GPU. A camera stack that would grow when packed stays raw. The `raw` override needs enough memory for all targets. These overrides apply only to `turbo960`. An 8 GB GPU is generally best left on `auto`. With `--verify` each packed stack is decoded and checked against the original bytes.
+
+```sh
+python -c "import json,sys; d=json.load(open(sys.argv[1],encoding='utf8')); print({k:d[k] for k in ('rgb_storage','packed_frames','checked_rgb_frames','raw_rgb_bytes','target_rgb_bytes','peak_allocated_bytes','updates_verified','finite_faults')})" outputs/mini-0655-turbo/train.json
+```
+
+`peak_allocated_bytes` counts PyTorch allocations. Check board memory separately with `nvidia-smi`. A low free-memory check, a CUDA out-of-memory error and an old contributor-capacity error have different causes. For the last one, upgrade and recompile as described [here](contributor-overflow.md). Retain the original point budget for the retest.
+
 ## 5. Validate the result
 
 | Artifact | What to check |
@@ -222,11 +276,11 @@ foreach ($S in '000', '066') {
 | `scene.json` and `settings.json` | Camera calibration, observed tracks, actual optimizer options, schedule, seed |
 | `train.json` | `training_width=960`, `updates_verified=steps=41400`, `finite_faults=0`, `distinct_views=all_views`. Under a strict full-resolution run, `pixel_sampling.warmup_views=0` |
 | `model.pt` | Self-contained inference checkpoint. Training resume is unsupported |
-| `reference.npz` and `verify.json` | `train --verify` saves reference renders. Run `verify` separately. Expect 15 views for five cameras and a worst per-view RGB MAE below 0.0001 |
+| `reference.npz` and `verify.json` | `train --verify` saves reference renders. Run `verify` separately. Expect 15 views for five cameras or 18 for six, with a worst per-view RGB MAE below 0.0001 |
 | `layers/` | `static.ply`, `actors/`, `actors.csv`, `layers.json`, `environment.pt` and a single `dynamic.ply` snapshot |
 | `metrics/render.json` and `metrics/frame_metrics.csv` | Original-view results per scene, camera and frame |
 
-Use `training_sec` for the synchronized optimization loop, `wall_sec` for CLI start through the checkpoint, and `wall_with_layers_sec` for start through layer export. These intervals overlap. The 15 reference renders from `--verify` are saved after the checkpoint. Their cost is included in `wall_with_layers_sec` only. Independent verification, first compilation, rendering and full evaluation have separate costs.
+Use `training_sec` for the synchronized optimization loop, `wall_sec` for CLI start through the checkpoint, and `wall_with_layers_sec` for start through layer export. These intervals overlap. The three reference renders per camera from `--verify` are saved after the checkpoint. Their cost is included in `wall_with_layers_sec` only. Independent verification, first compilation, rendering and full evaluation have separate costs.
 
 With `RUN` set to the 066 directory, export videos, individual PNGs or a laterally shifted view.
 

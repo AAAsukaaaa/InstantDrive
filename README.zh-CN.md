@@ -1,8 +1,10 @@
-# InstantDrive
+# InstantDrive v0.3.0
 
-[English](README.md) · [完整部署教程](docs/deployment.zh-CN.md) · [场景编辑教程](docs/editing.zh-CN.md) · [4090 复测](docs/benchmark-4090.zh-CN.md) · [历史记录](docs/benchmarks.md) · [实现说明](docs/architecture.md)
+[English](README.md) · [完整部署教程](docs/deployment.zh-CN.md) · [场景编辑教程](docs/editing.zh-CN.md) · [数据预处理](docs/preprocessing.zh-CN.md) · [版本对照](docs/validation-v0.3.0.zh-CN.md) · [CUDA 修复](docs/contributor-overflow.zh-CN.md) · [历史记录](docs/benchmarks.md) · [实现说明](docs/architecture.md)
 
-InstantDrive 将五路相机图像、激光雷达和目标轨迹重建为可编辑的动态高斯场景。背景、车辆、行人、骑行者、天空、相机位姿和色彩校正在同一个 CUDA 训练过程中优化。训练完成后，只用 `model.pt` 即可渲染，复制完整的 `layers/` 可以继续编辑。所需 C++ 与 CUDA 源码已随项目提供。
+InstantDrive 将 Waymo 的五路或 nuScenes 的六路相机图像、激光雷达和目标轨迹重建为可编辑的动态高斯场景。背景、车辆、行人、骑行者、天空、相机位姿和色彩校正在同一个 CUDA 训练过程中优化。训练完成后，只用 `model.pt` 即可渲染，复制完整的 `layers/` 可以继续编辑。所需 C++ 与 CUDA 源码已随项目提供。
+
+**本版更新**　统一了原始数据转换、六相机训练和可编辑分层，修复高密度画面中像素候选序号达到 131,071 时训练中断的问题。旧版五相机检查点仍可用。8 GB 显卡默认保留 Turbo 的无损 RGB 打包。
 
 ## 先选运行方式
 
@@ -13,20 +15,20 @@ InstantDrive 将五路相机图像、激光雷达和目标轨迹重建为可编�
 | 优先缩短训练时间 | `--profile turbo960 --speed-priority --layers` | 保留视角和更新次数，减少静态点及高阶球谐更新 |
 | 已有旧版模型 | `export-layers 运行目录 -o 新图层目录` | 从检查点拆分，无需重训 |
 
-前三种配置都可从第 1 步开始以 **960 像素宽，41,400 次更新**训练。示例数据前三路为 960 × 640，两路侧相机为 960 × 443。`quality` 单独使用时仍保留 649 步半分辨率预热，要求全程 960 时请加 `--full-resolution`。`turbo960` 自带全分辨率设置。`auto` 在 8 GB 显卡上通常会选择 640 宽的 `laptop` 档。
+前三种配置都可从第 1 步开始以 **960 像素宽，41,400 次更新**训练。Waymo 示例数据前三路为 960 × 640，两路侧相机为 960 × 443。`quality` 单独使用时仍保留 649 步半分辨率预热，要求全程 960 时请加 `--full-resolution`。`turbo960` 自带全分辨率设置。`auto` 在 8 GB 显卡上通常会选择 640 宽的 `laptop` 档。
 
-## 单卡 RTX 4090 复测
+## v0.3.0 实测
 
-每格为**纯训练时间中位数 / 原视角全图 PSNR 均值（dB）**。五相机全时序，每个配置用三个种子，从第一步开始使用 960 像素宽，均完成 41,400 次更新。旧版全宽使用原始 v0.1.0 加上关闭半分辨率预热的补丁。
+下表为单卡 **纯训练秒数 / 原视角 PSNR（dB）**。Waymo 的全部相机均从第一步开始使用 960 像素宽，完整运行 41,400 次更新。服务器为 48 GB 的 RTX 4090，使用可用的 SMPL 先验。每项取 3 个种子的时间中位数和 PSNR 均值。
 
-| 场景 | 旧版全宽 | Quality | Turbo | Speed |
-| --- | ---: | ---: | ---: | ---: |
-| 000 | 34.05 s / 31.61 | 31.86 s / 31.58 | 14.43 s / 31.14 | 12.26 s / 30.71 |
-| 066 | 37.30 s / 34.41 | 37.72 s / 34.48 | 16.70 s / 34.60 | 14.39 s / 33.85 |
+| Waymo | 4090 Quality | 4090 Turbo | 4090 Speed |
+| --- | ---: | ---: | ---: |
+| 000 | 31.83 s / 31.61 | 14.11 s / 31.08 | 12.02 s / 30.71 |
+| 066 | 37.59 s / 34.49 | 16.27 s / 34.53 | 14.03 s / 34.12 |
 
-Quality 与旧版全宽的训练预算匹配。计入可编辑图层和验证参考图，Quality 的累计用时为 38.20 和 47.64 秒。066 的纯训练用时略有增加。Turbo 调整采样和点数预算，在 066 的动态区域提高 1.86 dB，静态区域下降 0.36 dB。000 和 066 的结论不同。详细结果见[实测报告与复现命令](docs/benchmark-4090.zh-CN.md)，包含静态、动态和行人 PSNR、SSIM-Y、LPIPS、五路分相机结果及默认预热对照。
+nuScenes mini 的 10 个场景在 4090 上均按 960 × 540、41,400 步训练。全宽 Quality 平均 46.79 s / 32.34 dB，Turbo 平均 12.21 s / 30.42 dB。Quality 最慢的是 `scene-0796`，用时 61.48 秒。速度受显卡、场景密度与训练档位影响。
 
-使用 `python tools/compare_4090.py` 可从仓库内的[逐次记录](docs/benchmarks/rtx4090/runs.csv)重新计算主表，不需要 GPU 或数据集。
+纯训练不含首次编译、原始数据转换、保存、验证和视频导出。原视角分数不能代表横向偏移后的新视角质量。详见[版本对照、误差与复现方法](docs/validation-v0.3.0.zh-CN.md)和[高密度 CUDA 回归](docs/contributor-overflow.zh-CN.md)。运行 `python tools/compare_v030.py` 可从公开 CSV 重新计算。
 
 ## 安装和验证
 
@@ -67,7 +69,7 @@ python -m instantdrive verify "$RUN"
 python -m instantdrive render "$RUN" --camera 0 1 2 3 4 --width 960 --evaluate "$DATA" --detailed-metrics --no-video -o "$RUN/metrics"
 ```
 
-`--verify` 保存 15 个参考视图，独立执行 `verify` 才会重新加载并比较。若有可信、已授权的 SMPL 模板和对应人体姿态，可加 `--smpl-model /path/to/SMPL_NEUTRAL.pkl`。省略该参数时，行人和骑行者使用可学习形变。
+`--verify` 为 Waymo 或 nuScenes 分别保存 15 或 18 个参考视图，独立执行 `verify` 才会重新加载并比较。若有可信、已授权的 SMPL 模板和对应人体姿态，可加 `--smpl-model /path/to/SMPL_NEUTRAL.pkl`。省略该参数时，行人和骑行者使用可学习形变。
 
 ### Windows 4060
 
@@ -83,6 +85,19 @@ python -m instantdrive edit "$Run/layers" --actor 52 --frame 144 --camera 0
 训练 `000` 时同时替换场景编号和输出目录，示例车辆改用 54 号、第 190 帧。若反复使用相同数据且未启用 SMPL，可加 `--input-cache D:\cache\instantdrive`。第一次写入缓存，后续复用预处理结果，每次训练都重新优化。
 
 `train.json` 记录更新次数、像素覆盖、训练时间和启动到模型保存的累计时间。开启图层时另有 `wall_with_layers_sec`。首次编译、单独评测和视频生成均单独计时。详见[性能记录](docs/benchmarks.md)。
+
+### 处理原始数据或使用六相机
+
+[预处理教程](docs/preprocessing.zh-CN.md)包括 Waymo Perception v1 TFRecord、nuScenes v1.0 mini 和可选依赖。转换新数据需要自备 SegFormer-B5 权重。已经完成转换时可跳过第一条命令。
+
+```bash
+python -m instantdrive preprocess nuscenes --data /datasets/nuscenes --scene scene-0655 --segformer /models/segformer.b5.1024x1024.city.160k.pth -o data/processed
+python -m instantdrive train --data data/processed --scene scene-0655 --profile turbo960 --steps 41400 --layers --verify -o outputs/mini-0655-turbo
+python -m instantdrive verify outputs/mini-0655-turbo
+python -m instantdrive render outputs/mini-0655-turbo --camera 0 1 2 3 4 5 --width 960 --evaluate data/processed --detailed-metrics --no-video -o outputs/mini-0655-turbo/metrics
+```
+
+nuScenes 采用 2 Hz 关键帧，后视相机编号为 5。Waymo 采用 10 Hz，编号为 0 至 4。转换后保留 `input_validation.json`、相机位姿和 `lidar/*.npy`。自带转换器按米输出三列 XYZ。训练时不需要另装 DriveStudio 或 InstantGS。
 
 ## 编辑静态与动态层
 
@@ -101,7 +116,7 @@ python -m instantdrive export-motion "$L" --frames 0 55 144 --only 52 -o outputs
 
 ## 使用自己的数据
 
-使用已获授权的 Waymo 数据，目录遵循 [DriveStudio 的五相机预处理格式](https://github.com/ziyc/drivestudio/blob/main/docs/Waymo.md)。本仓库从预处理结果开始，原始 TFRecord 转换需要单独完成。
+使用已获授权的 Waymo 数据，目录遵循 [DriveStudio 的五相机预处理格式](https://github.com/ziyc/drivestudio/blob/main/docs/Waymo.md)。以下是兼容的旧版目录结构。新转换结果的差异见[预处理教程](docs/preprocessing.zh-CN.md)。
 
 ```text
 waymo_processed/
@@ -121,7 +136,7 @@ waymo_processed/
     ...
 ```
 
-帧号从 000 开始连续递增，五个相机编号 0 至 4 对应前、左前、右前、左侧和右侧。激光雷达每条记录有 14 个 float32 数值，使用下标 3 至 5 的自车坐标系 XYZ。相机和车辆位姿为 4×4 矩阵。程序从图片读取实际尺寸，按比例调整内参并去畸变。
+帧号从 000 开始连续递增，五个相机编号 0 至 4 对应前、左前、右前、左侧和右侧。旧版激光雷达每条记录有 14 个 float32 数值，使用下标 3 至 5 的自车坐标系 XYZ。相机和车辆位姿为 4×4 矩阵。程序从图片读取实际尺寸，按比例调整内参并去畸变。
 
 优先读取 `fine_dynamic_masks/all`，缺失时回退到 `dynamic_masks/all`。对应的 `human` 目录可选。场景至少要有一个能获得可见激光点或人体先验的运动目标。程序直接读取 `.bin` 和 `.bin.gz`，不会修改原数据。
 
@@ -143,4 +158,4 @@ waymo_processed/
 
 ## 许可与致谢
 
-本项目基于 [InstantGS](https://github.com/jonggul2/InstantGS) 和 [DriveStudio](https://github.com/ziyc/drivestudio)。源码采用 [Apache-2.0](LICENSE)，保留 [DriveStudio 的 MIT 声明](licenses/DriveStudio.txt)。来源和改动见 [NOTICE](NOTICE)。研究使用时请致谢相应上游工作。Waymo 数据、人体模板、姿态标注、训练模型和实验媒体均需另行管理，并遵守各自的授权条款。
+本项目基于 [InstantGS](https://github.com/jonggul2/InstantGS) 和 [DriveStudio](https://github.com/ziyc/drivestudio)。源码采用 [Apache-2.0](LICENSE)，保留 [DriveStudio 的 MIT 声明](licenses/DriveStudio.txt)。来源和改动见 [NOTICE](NOTICE)。研究使用时请致谢相应上游工作。Waymo 与 nuScenes 数据、分割权重、人体模板、姿态标注、训练模型和实验媒体均需另行管理，并遵守各自的授权条款。

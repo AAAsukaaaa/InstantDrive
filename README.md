@@ -1,8 +1,10 @@
-# InstantDrive
+# InstantDrive v0.3.0
 
-[简体中文](README.zh-CN.md) · [Deployment](docs/deployment.md) · [Scene editing](docs/editing.md) · [RTX 4090](docs/benchmark-4090.md) · [Earlier results](docs/benchmarks.md) · [Architecture](docs/architecture.md)
+[简体中文](README.zh-CN.md) · [Deployment](docs/deployment.md) · [Scene editing](docs/editing.md) · [Preprocessing](docs/preprocessing.md) · [Measurements](docs/validation-v0.3.0.md) · [CUDA fix](docs/contributor-overflow.md) · [Earlier results](docs/benchmarks.md) · [Architecture](docs/architecture.md)
 
-InstantDrive turns a five-camera Waymo sequence, LiDAR returns and tracks into an editable 3D Gaussian scene. One CUDA training loop fits the street, moving vehicles, pedestrians, cyclists, sky, cameras and color corrections. A saved scene renders without the dataset. The repository includes the C++ and CUDA code adapted from [InstantGS](https://github.com/jonggul2/InstantGS) and [DriveStudio](https://github.com/ziyc/drivestudio).
+InstantDrive turns a five-camera Waymo or six-camera nuScenes sequence, LiDAR returns and tracks into an editable 3D Gaussian scene. One CUDA training loop fits the street, moving vehicles, pedestrians, cyclists, sky, cameras and color corrections. A saved scene renders without the dataset. The repository includes the C++ and CUDA code adapted from [InstantGS](https://github.com/jonggul2/InstantGS) and [DriveStudio](https://github.com/ziyc/drivestudio).
+
+**New in v0.3.0**  Raw-data conversion, six-camera training and editable layers now use a single package. Dense pixels can cross the former candidate limit of 131,071 without aborting training. Five-camera checkpoints remain compatible. Turbo keeps lossless RGB packing on 8 GB GPUs.
 
 **Choose a starting point**
 
@@ -15,18 +17,18 @@ InstantDrive turns a five-camera Waymo sequence, LiDAR returns and tracks into a
 
 The 960 presets keep the sensor aspect ratios. In our five-camera sequences the three front cameras render at 960 × 640 and both side cameras at 960 × 443. The original `quality` schedule starts with 649 lower-resolution updates. Use `--full-resolution` for the target width on every update. Both `turbo960` variants already do this. `auto` may choose a narrower profile.
 
-## Single-GPU RTX 4090 measurements
+## Measured on v0.3.0
 
-Each cell shows **median training time / mean RGB PSNR in dB at the training views**. Every fit covered all five cameras at 960 pixels wide from the first of 41,400 updates. We used three seeds per configuration. The full-width v0.1.0 control disables its half-resolution warmup.
+Each cell shows **training seconds / training-view PSNR in dB**. Every Waymo fit used a single GPU, every camera, 960-pixel targets from the first update and exactly 41,400 updates. The 48 GB RTX 4090 runs include eligible SMPL priors. Each server entry reports median time and mean PSNR over three seeds.
 
-| Scene | Legacy full | Quality | Turbo | Speed |
-| --- | ---: | ---: | ---: | ---: |
-| 000 | 34.05 s / 31.61 | 31.86 s / 31.58 | 14.43 s / 31.14 | 12.26 s / 30.71 |
-| 066 | 37.30 s / 34.41 | 37.72 s / 34.48 | 16.70 s / 34.60 | 14.39 s / 33.85 |
+| Waymo | 4090 Quality | 4090 Turbo | 4090 Speed |
+| --- | ---: | ---: | ---: |
+| 000 | 31.83 s / 31.61 | 14.11 s / 31.08 | 12.02 s / 30.71 |
+| 066 | 37.59 s / 34.49 | 16.27 s / 34.53 | 14.03 s / 34.12 |
 
-Quality matches the control's training budget. Time through editable layer export, including reference images, was 38.20 and 47.64 seconds. The Quality training loop took slightly longer on 066. Turbo changes sampling and point budgets. On 066 it gained 1.86 dB on dynamic regions and lost 0.36 dB on static regions. See the [report and reproduction steps](docs/benchmark-4090.md) for static, dynamic and human PSNR, SSIM-Y, LPIPS, per-camera results and default-warmup controls.
+The 10 nuScenes mini scenes ran at 960 × 540 for all 41,400 updates on the 4090. Full-width Quality averaged 46.79 s / 32.34 dB and Turbo averaged 12.21 s / 30.42 dB. The longest Quality fit, `scene-0796`, took 61.48 seconds. Timing depends on scene density, GPU and profile.
 
-Run `python tools/compare_4090.py` to summarize the [individual records](docs/benchmarks/rtx4090/runs.csv) using only the Python standard library.
+Training time excludes first compilation, raw-data conversion, saving, verification and video export. Training-view metrics do not measure quality under camera shifts. See [matched measurements](docs/validation-v0.3.0.md) and [the dense-scene CUDA fix](docs/contributor-overflow.md). Run `python tools/compare_v030.py` to check and summarize the released CSVs.
 
 ## Install
 
@@ -50,7 +52,7 @@ python -m instantdrive build
 python -m unittest discover -s tests -v
 ```
 
-The first build is separate from training. With the host compiler, CUDA toolkit and CUDA-enabled PyTorch installed, `python -m instantdrive build --arch 8.9` can precompile for a 4090 or 4060 without reserving a GPU. To run the optional GPU tests, set `INSTANTDRIVE_TEST_CUDA=1` and rerun discovery. They generate their own short five-camera sequence.
+The first build is separate from training. With the host compiler, CUDA toolkit and CUDA-enabled PyTorch installed, `python -m instantdrive build --arch 8.9` can precompile for a 4090 or 4060 without reserving a GPU. To run the optional GPU tests, set `INSTANTDRIVE_TEST_CUDA=1` and rerun discovery. They generate short five- and six-camera sequences.
 
 ## Reconstruct and verify
 
@@ -75,9 +77,22 @@ python -m instantdrive verify $Run
 python -m instantdrive render $Run --camera 0 1 2 3 4 --width 960 -o "$Run/videos"
 ```
 
-- `--verify` saves 15 reference images. The separate `verify` process checks a newly loaded model. Use `--smpl-model PATH` only with a trusted, licensed neutral template and matching poses. The default learns deformation fields.
+- `--verify` saves 15 Waymo or 18 nuScenes reference images. The separate `verify` process checks a newly loaded model. Use `--smpl-model PATH` only with a trusted, licensed neutral template and matching poses. The default learns deformation fields.
 - Training without a body template can reuse prepared inputs via `--input-cache PATH`. Keep this private folder outside the input sequence and output directory. The optimizer still starts from scratch.
-- `train.json` records `updates_verified`, `pixel_sampling`, `training_sec`, `wall_sec` through checkpoint save and `wall_with_layers_sec` when available. Full evaluation and video creation are separate. The [benchmark notes](docs/benchmarks.md) distinguish measured machines and cache conditions.
+- `train.json` records `updates_verified`, `pixel_sampling`, `training_sec`, `wall_sec` through checkpoint save and `wall_with_layers_sec` when available. Full evaluation and video creation are separate. The [benchmark notes](docs/validation-v0.3.0.md) distinguish measured machines and cache conditions.
+
+### Raw data and six-camera scenes
+
+Use [preprocessing](docs/preprocessing.md) for Waymo Perception v1 TFRecords or nuScenes v1.0 keyframes. Both converters require a separately acquired SegFormer-B5 checkpoint. Skip the first command if you already converted the scene.
+
+```bash
+python -m instantdrive preprocess nuscenes --data /datasets/nuscenes --scene scene-0655 --segformer /models/segformer.b5.1024x1024.city.160k.pth -o data/processed
+python -m instantdrive train --data data/processed --scene scene-0655 --profile turbo960 --steps 41400 --layers --verify -o outputs/mini-0655-turbo
+python -m instantdrive verify outputs/mini-0655-turbo
+python -m instantdrive render outputs/mini-0655-turbo --camera 0 1 2 3 4 5 --width 960 --evaluate data/processed --detailed-metrics --no-video -o outputs/mini-0655-turbo/metrics
+```
+
+nuScenes uses 2 Hz keyframes with a rear camera at index 5. Waymo uses 10 Hz with indices 0–4. Keep `input_validation.json`, camera poses and the XYZ-only `lidar/*.npy` files together. InstantDrive requires no separate DriveStudio or InstantGS checkout.
 
 ## Edit a scene
 
@@ -133,7 +148,7 @@ waymo_processed/
 ```
 
 - Frames must be contiguous and zero based. Cameras 0–4 are front, front-left, front-right, side-left and side-right. Each calibration is shared across a camera's frames. We read the actual image dimensions.
-- Each LiDAR record contains 14 float32 values. Columns 3–5 are the ego-frame XYZ return in metres, using zero-based indexing. Pose matrices are 4×4. Intrinsics are `fx fy cx cy k1 k2 p1 p2 k3`.
+- Each legacy LiDAR record contains 14 float32 values. Columns 3–5 are the ego-frame XYZ return in metres, using zero-based indexing. Pose matrices are 4×4. Intrinsics are `fx fy cx cy k1 k2 p1 p2 k3`.
 - `dynamic_masks/all` is the fallback for `fine_dynamic_masks/all`. The matching `human` directory is optional. At least one moving object with visible LiDAR or an eligible pose prior is required. The loader reports unused tracks.
 - Pedestrians and cyclists use a learned time-dependent deformation by default. A licensed neutral SMPL model and a matching `humanpose/smpl.pkl` enable optional articulated pedestrians via `--smpl-model /secure/SMPL_NEUTRAL.pkl`. Keep both files private. Only use trusted pickle files and trusted checkpoints. The default path does not open pose pickles.
 
@@ -148,4 +163,4 @@ waymo_processed/
 
 See [NOTICE](NOTICE), the [Apache-2.0 license](LICENSE) and [DriveStudio's MIT notice](licenses/DriveStudio.txt). If you use this work for research, please acknowledge [InstantGS](https://github.com/jonggul2/InstantGS#citation) and [DriveStudio](https://github.com/ziyc/drivestudio#citation).
 
-This project distributes source code. Waymo data, third-party models, SMPL templates, pose annotations, trained scenes and evaluation media are excluded. Respect the applicable dataset and [SMPL model terms](https://smpl.is.tue.mpg.de/modellicense.html), including for derived artifacts.
+This project distributes source code. Waymo and nuScenes data, third-party models, SMPL templates, pose annotations, trained scenes and evaluation media are excluded. Respect the applicable dataset and [SMPL model terms](https://smpl.is.tue.mpg.de/modellicense.html), including for derived artifacts.

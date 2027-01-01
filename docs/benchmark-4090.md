@@ -1,5 +1,7 @@
 # Single-GPU RTX 4090 measurements on Waymo 000 and 066
 
+> Historical measurements through v0.2.0. See the [v0.3.0 validation report](validation-v0.3.0.md) for the current protocol.
+
 [Home](../README.md) · [Deployment](deployment.md) · [Scene editing](editing.md) · [28 runs](benchmarks/rtx4090/runs.csv) · [中文](benchmark-4090.zh-CN.md)
 
 **960 pixels wide, 41,400 updates, all five cameras and every timestamp.** We retrained the legacy and current versions on the same card. Each configuration ran three times per scene for 24 primary fits. Four more fits checked the default warmup. The main control uses [v0.1.0 code](https://github.com/AAAsukaaaa/InstantDrive/commit/9a6984470c517861e347ff4f2b87787fe9d7fcd6) with its 649 half-resolution updates removed so every update runs at 960 pixels.
