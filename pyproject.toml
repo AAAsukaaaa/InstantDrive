@@ -9,7 +9,7 @@ description = "Joint CUDA reconstruction of Waymo and nuScenes driving scenes wi
 readme = "README.md"
 requires-python = ">=3.10,<3.13"
 license = "Apache-2.0"
-license-files = ["LICENSE", "NOTICE", "licenses/DriveStudio.txt"]
+license-files = ["LICENSE", "NOTICE", "licenses/DriveStudio.txt", "licenses/4DHumans.txt"]
 dependencies = [
   "torch==2.7.0",
   "numpy==1.26.4",

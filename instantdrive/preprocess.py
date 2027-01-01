@@ -82,13 +82,8 @@ def tracks(frames):
 CORNERS = np.array(list(product((-0.5, 0.5), repeat=3)))
 
 
-def regions(view, boxes, moving, size):
-    """Project moving boxes onto the raw (distorted) image before semantic gating."""
-    width, height = size
-    region = np.zeros((height, width), np.uint8)
-    active = [b for b in boxes if (b.token in moving if b.moving is None else b.moving)]
-    if not active:
-        return region
+def project_boxes(view, active):
+    """Eight corners in native distorted image coordinates, with camera depths."""
     transform = np.linalg.inv(view.pose) @ np.stack([b.pose for b in active])
     corners = CORNERS * np.array([b.size for b in active])[:, None]
     xyz = corners @ transform[:, :3, :3].transpose(0, 2, 1) + transform[:, None, :3, 3]
@@ -101,10 +96,22 @@ def regions(view, boxes, moving, size):
     rays = np.concatenate((uv, np.ones_like(uv[:, :, :1])), axis=-1)
     k = np.array([[fx, 0, cx], [0, fy, cy], [0, 0, 1.0]])
     xy = cv2.projectPoints(rays.reshape(-1, 3), np.zeros(3), np.zeros(3), k, view.intrinsic[4:])[0]
-    xy = xy.reshape(-1, 8, 2) * [width / w, height / h]
+    return xy.reshape(-1, 8, 2), xyz[:, :, 2]
+
+
+def regions(view, boxes, moving, size):
+    """Project moving boxes onto the raw (distorted) image before semantic gating."""
+    width, height = size
+    region = np.zeros((height, width), np.uint8)
+    active = [b for b in boxes if (b.token in moving if b.moving is None else b.moving)]
+    if not active:
+        return region
+    xy, depth = project_boxes(view, active)
+    w, h = view.size
+    xy *= [width / w, height / h]
     lo = np.floor(xy.min(1)).astype(int).clip([0, 0], [width, height])
     hi = np.ceil(xy.max(1)).astype(int).clip([0, 0], [width, height])
-    for b, (x, y), (u, v), z in zip(active, lo, hi, xyz[:, :, 2].max(1)):
+    for b, (x, y), (u, v), z in zip(active, lo, hi, depth.max(1)):
         if z > 0.2 and u > x and v > y:
             region[y:v, x:u] |= 1 if b.kind == "Vehicle" else 2
     return region
@@ -134,7 +141,7 @@ def save_mask(root, t, camera, size, packed):
     return np.count_nonzero(packed & 1), np.count_nonzero(packed & 2), np.count_nonzero(packed & 4)
 
 
-def semantics(scene, root, net, moving, args, pool):
+def semantics(scene, root, net, moving, args, pool, poses=None):
     groups = {}
     for j, view in enumerate(scene.frames[0].views):
         w, h = view.size
@@ -167,7 +174,11 @@ def semantics(scene, root, net, moving, args, pool):
         human = ((cls == 11) | (cls == 12) | (cls == 17) | (cls == 18)) & ((gate & 2) > 0)
         car = (cls >= 13) & (cls <= 15) & ((gate & 1) > 0)
         bits = (cls == 10).byte() | ((human | car).byte() << 1) | (human.byte() << 2)
+        if poses is not None:
+            bits |= (cls == 11).byte() << 3
         for (t, j), mask in zip(batch, bits.cpu().numpy()):
+            if poses is not None:
+                poses.observe(t, j, mask)
             saves.append(pool.submit(save_mask, root, t, j, scene.frames[t].views[j].size, mask))
         del pending, rgb, area
     return np.sum([f.result() for f in saves], axis=0).tolist()
@@ -226,7 +237,7 @@ def metadata(scene, root):
     return moving, len(annotations)
 
 
-def convert(scene, dest, net, args, start):
+def convert(scene, dest, net, args, start, pose_net=None):
     if dest.exists():
         raise FileExistsError(f"Scene already exists: {dest}")
     loaded = perf_counter()
@@ -237,7 +248,15 @@ def convert(scene, dest, net, args, start):
         with ThreadPoolExecutor(max_workers=args.workers) as pool:
             points = geometry(scene, root, pool, args.workers)
             cloud_ready = perf_counter()
-            sky, dyn, human = semantics(scene, root, net, moving, args, pool)
+            poses = None
+            if pose_net is not None:
+                from .pose import PoseCollector
+
+                poses = PoseCollector(root, scene.frames, moving)
+            sky, dyn, human = semantics(scene, root, net, moving, args, pool, poses)
+            masks_ready = perf_counter()
+            if poses is not None:
+                summary = poses.estimate(pose_net, args.pose_batch, pool, args.workers)
         torch.cuda.synchronize()
         end = perf_counter()
         report = {
@@ -258,11 +277,13 @@ def convert(scene, dest, net, args, start):
             "peak_allocated_mib": torch.cuda.max_memory_allocated() / 2**20,
             "read_and_startup_sec": loaded - start,
             "geometry_and_labels_sec": cloud_ready - loaded,
-            "images_and_masks_sec": end - cloud_ready,
+            "images_and_masks_sec": masks_ready - cloud_ready,
             "elapsed_sec": end - start,
             "lidar_timestamps_us": [f.time for f in scene.frames],
             "image_timestamps_us": [[v.time for v in f.views] for f in scene.frames],
         }
+        if poses is not None:
+            report.update(smpl=summary, pose_inference_and_save_sec=end - masks_ready)
         (root / "input_validation.json").write_text(json.dumps(report, indent=2, allow_nan=False))
         os.rename(root, dest)
     print(json.dumps({k: v for k, v in report.items() if not k.endswith("_us")}), flush=True)
@@ -272,6 +293,8 @@ def convert(scene, dest, net, args, start):
 def run(args, start):
     if args.mask_width is None:
         args.mask_width = 1280 if args.dataset == "waymo" else 960
+    if args.pose_batch < 1:
+        raise ValueError("--pose-batch must be positive")
     if args.workers < 1 or args.batch < 1 or args.mask_width % 32 or not 128 <= args.mask_width <= 2048:
         raise ValueError("Use positive workers and batch, mask width 128..2048 divisible by 32")
     args.data = args.data.expanduser().resolve(strict=True)
@@ -300,6 +323,11 @@ def run(args, start):
     if not torch.cuda.is_available():
         raise RuntimeError("Preprocessing needs a CUDA-enabled PyTorch and an NVIDIA GPU")
     net = Segmenter(args.segformer.expanduser())
+    pose_net = None
+    if args.hmr2 is not None:
+        from .hmr2 import HMR2
+
+        pose_net = HMR2(args.hmr2.expanduser().resolve(strict=True))
     stream = (
         [Waymo(args.data, args.scene)]
         if args.dataset == "waymo"
@@ -308,5 +336,5 @@ def run(args, start):
     for scene in stream:
         if Path(scene.key).name != scene.key or scene.key in ("", ".", ".."):
             raise ValueError("Invalid scene name")
-        convert(scene, output / scene.key, net, args, start)
+        convert(scene, output / scene.key, net, args, start, pose_net)
         start = perf_counter()

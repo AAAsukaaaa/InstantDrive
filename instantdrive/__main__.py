@@ -76,6 +76,10 @@ def parser():
     prep.add_argument("--output", "-o", type=Path, required=True, help="Parent directory for new scenes")
     prep.add_argument("--segformer", type=Path, required=True, help="Cityscapes SegFormer-B5 .pth")
     prep.add_argument(
+        "--hmr2", type=Path, help="Estimate moving pedestrians with a local 4DHumans HMR2 ViT-H checkpoint"
+    )
+    prep.add_argument("--pose-batch", type=int, default=32, help="Maximum people per HMR2 CUDA batch")
+    prep.add_argument(
         "--mask-width", type=int, help="Segmentation width, multiple of 32 (Waymo 1280, nuScenes 960)"
     )
     prep.add_argument("--batch", type=int, default=12, help="Maximum number of images per CUDA batch")

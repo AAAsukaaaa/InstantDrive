@@ -56,6 +56,10 @@ The first build is separate from training. With the host compiler, CUDA toolkit 
 
 ## Reconstruct and verify
 
+For raw Waymo or nuScenes, see [optional CUDA body pose estimation](docs/preprocessing.md#pedestrian-poses).
+Use `preprocess --hmr2 PATH` to generate poses, then `train --smpl-model PATH` to fit articulated pedestrians.
+Both flags are optional. Supply the two different licensed assets locally.
+
 Replace the root with your [processed dataset](#processed-waymo-data). Use a fresh output folder for each run. These Bash commands select one GPU.
 
 ```bash
