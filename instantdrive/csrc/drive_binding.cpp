@@ -53,6 +53,7 @@ void bindDriveApi(py::module_& m) {
         // Keep the existing optimizer slots. Older callers describe five cameras.
         a.cameras=i.size()==24 ? i[23] : 5;
         TORCH_CHECK(a.cameras==5 || a.cameras==6, "Expected five or six cameras");
+        a.cameraReciprocal=static_cast<unsigned>(((1ull<<34)+a.cameras-1)/a.cameras);
         TORCH_CHECK(a.actors>0 && a.actors==a.cars+a.fields+a.bodies && a.cars>=0 && a.bodies>=0 &&
           a.fields>=0 && a.carPoints>=0 && a.carPoints<=a.rigid-a.bodies*6890 &&
           a.chunks>0 && a.knots>1 && a.knots<=256 && (a.axes==1 || a.axes==3),"Invalid actor dimensions");

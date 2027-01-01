@@ -21,6 +21,7 @@ struct Drive {
     uint2 *tintMean, *tintVariance;
     float shGain, filterVariance, transmittanceStop, supportWeight;
     int rigid, frames, cameras, skySize, capacity, rayCount, steps, stride, maxPixels;
+    unsigned cameraReciprocal;
     float depthWeight, maskWeight, skyLR, affineLR, cameraLR, objectLR, dynamic, matteWeight;
     float *view, *center, *reference, *refObject, *object, *objectView;
     float *settings, *variables, *moment, *variance, *gradient;
@@ -58,10 +59,10 @@ void setDriveBackward(Drive);
 void setDriveStep(Drive);
 #ifdef __CUDACC__
 static __constant__ Drive ds;
-// UIDs are non-negative and time-major. Constant divisors avoid integer
-// division instructions in the per-Gaussian motion and appearance kernels.
+// For n in {5,6}, floor(uid * ceil(2^34 / n) / 2^34) == uid / n
+// for every uint32 UID. Use one multiply-high in the per-Gaussian kernels.
 __device__ __forceinline__ int driveFrame(unsigned uid) {
-    return int(ds.cameras == 6 ? uid / 6u : uid / 5u);
+    return int(__umulhi(uid,ds.cameraReciprocal) >> 2);
 }
 #define DRIVE_SETTER(NAME) \
     void NAME(Drive a) { auto e=cudaMemcpyToSymbol(ds,&a,sizeof(Drive)); \
@@ -92,9 +93,9 @@ __device__ __forceinline__ int driveTintFrame(int frame,float& blend) {
 #include "rasterizer/kernels.h"
 const __half2* driveRaw();
 void driveMotion(int B,const float* xyz,const float* views,CameraImageIndices ids,cudaStream_t,launch_graph::List*);
-void driveComposite(int B, int W, int H, const float* views, CameraImageIndices ids, const ContributorState* states,
+void driveComposite(int B, int W, int H, const float* views, CameraImageIndices ids, ContributorBuffer states,
     void *color, cudaStream_t stream, launch_graph::List* record);
-void driveGradients(int B, int P, int W, int H, const float* views, CameraImageIndices ids, const ContributorState* states,
+void driveGradients(int B, int P, int W, int H, const float* views, CameraImageIndices ids, ContributorBuffer states,
     const uint32_t* pixelGrad, const uint2* ranges, const uint32_t* pointList, const Mean2DConicOpacity* splats,
     float* grads, float* opacityGrad, const __half2* raw, PhotometricTarget direct, cudaStream_t stream, launch_graph::List* record);
 void driveUpdate(int B, const float* views, CameraImageIndices ids, int P, const unsigned* visible,

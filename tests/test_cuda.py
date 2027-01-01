@@ -105,6 +105,9 @@ def make_fixture(root, *, surround=False):
     os.environ.get("INSTANTDRIVE_TEST_CUDA") == "1", "Set INSTANTDRIVE_TEST_CUDA=1 for the full CUDA test"
 )
 class GPUIntegration(unittest.TestCase):
+    def test_high_ordinal_splat_receives_gradient(self):
+        subprocess.run([sys.executable, str(Path(__file__).with_name("overflow_scene.py"))], check=True)
+
     def test_ply_expansion(self):
         from instantdrive import ply
         from instantdrive.build import load

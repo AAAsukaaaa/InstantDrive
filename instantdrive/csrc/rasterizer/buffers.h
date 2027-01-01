@@ -35,7 +35,7 @@ namespace CudaRasterizer
 		uint32_t* max_contrib;
 
 		uint2* ranges;
-		ContributorState* n_contrib;
+		ContributorBuffer n_contrib;
 
 		uint32_t* tile_order;
 

@@ -1,4 +1,4 @@
-// Joint Waymo supervision inside InstantGS's recorded train_step.
+// Joint multi-camera supervision inside InstantGS's recorded train_step.
 // Pixel colors retain InstantGS's vertical half2 layout throughout.
 #define DRIVE_LAUNCH
 #include "drive.h"
@@ -156,11 +156,10 @@ __device__ __forceinline__ float localContrast(float x,float y,unsigned mask) {
 // Light/affine composition precedes the fused L1, L2 and DSSIM kernel.
 // Reverse mode transforms the pixel adjoint in place for the tensor-core
 // bucket recurrence. Pixels on the last odd row use a padded zero partner.
-// Direct B=1 is the dominant path on a five-view scene. Specialize both
-// camera grids to fold paired row division and pixel normalization into
-// constants. Keep the generic path for user-supplied image sizes.
+// Native image shapes fold paired row division and pixel normalization
+// into constants. Non-native warm-up levels still sample the full masks.
 template<bool REVERSE,bool DIRECT=false,int NATIVE_HEIGHT=0>
-__global__ void shade(int width,int height,Cameras cameras,const ContributorState* __restrict__ states,
+__global__ void shade(int width,int height,Cameras cameras,ContributorBuffer states,
                       __half* image,float gradientScale,const __half* foreground,PhotometricTarget loss) {
     const int W=NATIVE_HEIGHT ? 960 : width;
     const int H=NATIVE_HEIGHT ? NATIVE_HEIGHT : height;
@@ -184,7 +183,7 @@ __global__ void shade(int width,int height,Cameras cameras,const ContributorStat
     __half* raw=reinterpret_cast<__half*>(ds.raw);
     __half* bg=reinterpret_cast<__half*>(ds.bgDot);
     if(valid) {
-        float T=__half2float(contributorT(states[state]))*kHalfColorInvScale;
+        float T=__half2float(loadTransmittance(states,state))*kHalfColorInvScale;
         T=fminf(T,1.f);
         const bool native=NATIVE_HEIGHT && k[4]==float(W) && k[5]==float(H);
         float px=native ? x+.5f : (x+.5f)*k[4]/W;
@@ -280,7 +279,7 @@ __device__ __forceinline__ float exclusive(float x,bool product) {
     return lane ? prev : (product?1.f:0.f);
 }
 
-__global__ void lidarGrad(int P,int W,int H,Cameras cameras,const ContributorState* states,
+__global__ void lidarGrad(int P,int W,int H,Cameras cameras,ContributorBuffer states,
                          const uint2* ranges,const uint32_t* ids,const Mean2DConicOpacity* splats,
                          Mean2DConicColorGrad* gradients,float* opacityGrad) {
     if(pair_overflow::overflowed()) return;
@@ -304,7 +303,7 @@ __global__ void lidarGrad(int P,int W,int H,Cameras cameras,const ContributorSta
     int tile=(b*((H+7)/8)+y/8)*((W+15)/16)+x/16;
     int s=b*W*((H+1)&~1)+2*((y>>1)*W+x)+(y&1);
     uint2 range=ranges[tile];
-    int n=min(int(range.y-range.x),int(states[s].last));
+    int n=min(int(range.y-range.x),int(loadOrdinal(states,s)));
     if(n<=0) return;
     float E=0.f,g=0.f;
     #pragma unroll 1
@@ -323,6 +322,9 @@ __global__ void lidarGrad(int P,int W,int H,Cameras cameras,const ContributorSta
                 if(alpha<1.f/256.f) alpha=0.f;
                 z=matte ? float((id>=P ? id-P : id)<ds.rigid) : ds.depth[id];
             }
+            // If all 32 alphas are zero after thresholding, both prefix
+            // scans are identities and no gradient would be written.
+            if(!__any_sync(FULL,alpha!=0.f)) continue;
             float Ti=T*exclusive(1.f-alpha,true);
             float Zi=Z+exclusive(Ti*alpha*z,false);
             T=__shfl_sync(FULL,Ti*(1.f-alpha),31);
@@ -414,6 +416,7 @@ __device__ __forceinline__ void tintAdam(int loc,float3 g) {
     ds.tintMean[loc]=packMoments(m);
     ds.tintVariance[loc]=packMoments(v);
 }
+template<int B>
 __global__ void tintStep(Cameras cams,int P,const unsigned* visible,const unsigned* clamped,
                          const float* gradients) {
     const int i=blockIdx.x*blockDim.x+threadIdx.x;
@@ -424,11 +427,11 @@ __global__ void tintStep(Cameras cams,int P,const unsigned* visible,const unsign
     float weight[2]={};
     float3 g[2]={};
     #pragma unroll
-    for(int b=0;b<2;b++) {
+    for(int b=0;b<B;b++) {
         int index=b*words+(i>>5);
-        if(b>=cams.count || !(visible[index]&bit)) continue;
+        if(!(visible[index]&bit)) continue;
         const auto v=reinterpret_cast<const float4*>(gradients)[2*(b*P+i)+1];
-        const int stride=cams.count*words;
+        const int stride=B*words;
         g[b]={(clamped[index]&bit)?0.f:v.y,(clamped[index+stride]&bit)?0.f:v.z,
               (clamped[index+2*stride]&bit)?0.f:v.w};
         if(g[b].x!=0.f || g[b].y!=0.f || g[b].z!=0.f)
@@ -436,7 +439,7 @@ __global__ void tintStep(Cameras cams,int P,const unsigned* visible,const unsign
     }
     if(slot[0]<0 && slot[1]<0) return;
     #pragma unroll
-    for(int b=0;b<2;b++) {
+    for(int b=0;b<B;b++) {
         if(slot[b]<0) continue;
         #pragma unroll
         for(int k=0;k<2;k++) {
@@ -444,7 +447,7 @@ __global__ void tintStep(Cameras cams,int P,const unsigned* visible,const unsign
             if(b && slot[0]>=0 && (t==slot[0] || t==slot[0]+1)) continue;
             float3 sum={};
             #pragma unroll
-            for(int j=0;j<2;j++) {
+            for(int j=0;j<B;j++) {
                 const int x=t-slot[j];
                 if(slot[j]>=0 && unsigned(x)<2u) {
                     const float w=x ? weight[j] : 1.f-weight[j];
@@ -611,25 +614,34 @@ void driveMotion(int B,const float* xyz,const float* views,CameraImageIndices id
     launch_graph::launchOrRecord(stream,record,prepareMotion,dim3(host.chunks,B),dim3(128),0u,
         Cameras{views,ids,B},reinterpret_cast<const float3*>(xyz));
 }
-void driveComposite(int B,int W,int H,const float* views,CameraImageIndices ids,const ContributorState* states,
+// Constant row strides and image size for the three 960px camera shapes.
+// Custom resolutions and the half-resolution warm-up use the general kernel.
+template<bool REVERSE, bool DIRECT=false>
+static auto shadeKernel(int w,int h) {
+    if(w==960) {
+        if(h==640) return shade<REVERSE,DIRECT,640>;
+        if(h==443) return shade<REVERSE,DIRECT,443>;
+        if(h==540) return shade<REVERSE,DIRECT,540>;
+    }
+    return shade<REVERSE,DIRECT>;
+}
+
+void driveComposite(int B,int W,int H,const float* views,CameraImageIndices ids,ContributorBuffer states,
                     void* color,cudaStream_t stream,launch_graph::List* record) {
     int padded=W*((H+1)&~1);
     if(padded>host.maxPixels || B>2 || B<1) throw std::runtime_error("Drive image scratch too small");
-    launch_graph::launchOrRecord(stream,record,shade<false>,dim3((padded+255)/256,B),dim3(256),0u,
+    launch_graph::launchOrRecord(stream,record,shadeKernel<false>(W,H),dim3((padded+255)/256,B),dim3(256),0u,
         W,H,Cameras{views,ids,B},states,reinterpret_cast<__half*>(color),1.f,
         static_cast<const __half*>(nullptr),PhotometricTarget{});
 }
-void driveGradients(int B,int P,int W,int H,const float* views,CameraImageIndices ids,const ContributorState* states,
+void driveGradients(int B,int P,int W,int H,const float* views,CameraImageIndices ids,ContributorBuffer states,
         const uint32_t* pixelGrad,const uint2* ranges,const uint32_t* pointList,const Mean2DConicOpacity* splats,
         float* grads,float* opacityGrad,const __half2* raw,PhotometricTarget direct,
         cudaStream_t stream,launch_graph::List* record) {
     int padded=W*((H+1)&~1);
     if(padded>host.maxPixels || B>2 || B<1 || (direct.pixels && B!=1))
         throw std::runtime_error("Invalid Drive image scratch or batch");
-    const auto kernel = !direct.pixels ? shade<true,false>
-        : W==960 && H==640 ? shade<true,true,640>
-        : W==960 && H==443 ? shade<true,true,443>
-        : shade<true,true>;
+    const auto kernel = direct.pixels ? shadeKernel<true,true>(W,H) : shadeKernel<true>(W,H);
     launch_graph::launchOrRecord(stream,record,kernel,
         dim3((padded+255)/256,B),dim3(256),0u,W,H,Cameras{views,ids,B},states,
         (__half*)pixelGrad,pixelGradientScale(W*H),reinterpret_cast<const __half*>(raw),direct);
@@ -640,7 +652,7 @@ void driveGradients(int B,int P,int W,int H,const float* views,CameraImageIndice
 void driveUpdate(int B,const float* views,CameraImageIndices ids,int P,const unsigned* visible,
                  const unsigned* clamped,const float* gradients,cudaStream_t stream,launch_graph::List* record) {
     if(host.tintKnots && host.tintLR>0.f)
-        launch_graph::launchOrRecord(stream,record,tintStep,dim3((host.rigid+127)/128),dim3(128),0u,
+        launch_graph::launchOrRecord(stream,record,B==1 ? tintStep<1> : tintStep<2>,dim3((host.rigid+127)/128),dim3(128),0u,
                                       Cameras{views,ids,B},P,visible,clamped,gradients);
     launch_graph::launchOrRecord(stream,record,skyStep,dim3(512),dim3(128),0u);
     launch_graph::launchOrRecord(stream,record,reduceCameraGradients,dim3(18,B),dim3(kDriveShards),0u,

@@ -1237,7 +1237,7 @@ using BlockReduce = cub::BlockReduce<uint32_t, BLOCK_X, cub::BLOCK_REDUCE_WARP_R
 
 template <ForwardVariant VARIANT>
 __device__ __forceinline__ uint32_t storeTile(const cg::thread_block& block, const bool inside, const ContributorState state,
-	const float (&total)[3], const float T, ContributorState* __restrict__ n_contrib, const uint32_t state_pix_id,
+	const float (&total)[3], const float T, ContributorBuffer n_contrib, const uint32_t state_pix_id,
 	ForwardPixel<VARIANT>* __restrict__ out_color, const uint32_t color_plane,
 	const uint32_t color_pix_id, const float* __restrict__ bg_color,
 	typename BlockReduce::TempStorage& temp_storage, uint32_t* __restrict__ max_contrib, const uint32_t tile_id)
@@ -1246,7 +1246,7 @@ __device__ __forceinline__ uint32_t storeTile(const cg::thread_block& block, con
 	if (inside)
 	{
 		if constexpr (kStoresTraining<VARIANT>)
-			n_contrib[state_pix_id] = state;
+			storeContributor(n_contrib, state_pix_id, state);
 		storePixel<VARIANT>(out_color, color_plane, color_pix_id, total, T, bg_color);
 	}
 	else
@@ -1390,7 +1390,7 @@ __device__ __noinline__ void renderTileSplits(const FORWARD::TileSplit tile_spli
 	const uint32_t* __restrict__ per_tile_bucket_offset, uint32_t* __restrict__ bucket_to_tile,
 	uint2* __restrict__ sampled_T_ar, const int bucket_shift, const int tile_split_len,
 	const int W, const int H, const TileGrid tiles, const Mean2DConicOpacity* __restrict__ means2D_conic_opacity,
-	const RGBOpacity* __restrict__ rgb_opacity, ContributorState* __restrict__ n_contrib, uint32_t* __restrict__ max_contrib,
+	const RGBOpacity* __restrict__ rgb_opacity, ContributorBuffer n_contrib, uint32_t* __restrict__ max_contrib,
 	const float* __restrict__ bg_color, ForwardPixel<VARIANT>* __restrict__ out_color, const CollectedSplats collected,
 	typename BlockReduce::TempStorage& temp_storage)
 {
@@ -1520,7 +1520,7 @@ __device__ __forceinline__ void renderTile(const cg::thread_block& block, const 
 	const uint32_t* __restrict__ per_tile_bucket_offset, uint32_t* __restrict__ bucket_to_tile,
 	uint2* __restrict__ sampled_T_ar, const int W, const int H, const TileGrid& tiles,
 	const Mean2DConicOpacity* __restrict__ means2D_conic_opacity, const RGBOpacity* __restrict__ rgb_opacity,
-	ContributorState* __restrict__ n_contrib, uint32_t* __restrict__ max_contrib, const float* __restrict__ bg_color,
+	ContributorBuffer n_contrib, uint32_t* __restrict__ max_contrib, const float* __restrict__ bg_color,
 	ForwardPixel<VARIANT>* __restrict__ out_color, const CollectedSplats collected,
 	typename BlockReduce::TempStorage& temp_storage)
 {
@@ -1566,7 +1566,7 @@ renderCUDA(const FORWARD::TileSplit tile_split, const uint2* __restrict__ ranges
 	const uint32_t* __restrict__ per_tile_bucket_offset, uint32_t* __restrict__ bucket_to_tile,
 	uint2* __restrict__ sampled_T_ar, int W, int H, const __grid_constant__ TileGrid tiles,
 	const Mean2DConicOpacity* __restrict__ means2D_conic_opacity, const RGBOpacity* __restrict__ rgb_opacity,
-	ContributorState* __restrict__ n_contrib, uint32_t* __restrict__ max_contrib, const float* __restrict__ bg_color,
+	ContributorBuffer n_contrib, uint32_t* __restrict__ max_contrib, const float* __restrict__ bg_color,
 	ForwardPixel<VARIANT>* __restrict__ out_color, const __grid_constant__ FORWARD::TileOrderTable tile_order)
 {
 	auto block = cg::this_thread_block();
@@ -1596,7 +1596,7 @@ renderCUDA(const FORWARD::TileSplit tile_split, const uint2* __restrict__ ranges
 
 void FORWARD::render(const dim3 grid, dim3 block, Variant variant, const TileSplit& tile_split, const uint2* ranges,
 	const uint32_t* point_list, const uint32_t* per_tile_bucket_offset, uint32_t* bucket_to_tile, uint2* sampled_T_ar,
-	int W, int H, const Mean2DConicOpacity* means2D_conic_opacity, const RGBOpacity* rgb_opacity, ContributorState* n_contrib,
+	int W, int H, const Mean2DConicOpacity* means2D_conic_opacity, const RGBOpacity* rgb_opacity, ContributorBuffer n_contrib,
 	uint32_t* max_contrib, const float* bg_color, void* out_color, const TileOrderTable& tile_order,
 	cudaStream_t stream, launch_graph::List* record)
 {

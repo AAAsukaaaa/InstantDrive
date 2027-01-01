@@ -116,8 +116,6 @@ __device__ __forceinline__ void unpackBucketState(const uint2 sampled_T_ar, __ha
 	prefix[2] = __ushort_as_half((unsigned short)(sampled_T_ar.y >> 16));
 }
 
-
-
 constexpr float kConicLog2Scale = -0.5f * kLog2e;
 
 __device__ __forceinline__ Mean2DConicOpacity packConicOpacity(const float2 xy, const float3 conic,

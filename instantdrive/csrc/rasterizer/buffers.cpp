@@ -38,7 +38,8 @@ CudaRasterizer::ImageState CudaRasterizer::ImageState::fromChunk(
 {
 	ImageState img{};
 	// Each training pixel holds a contributor index and the original FP16 exit T.
-	obtain(cursor, img.n_contrib, N, kChunkAlign);
+	obtain(cursor, img.n_contrib.common, N, kChunkAlign);
+	obtain(cursor, img.n_contrib.high, N, kChunkAlign);
 	obtain(cursor, img.ranges, num_tiles, kChunkAlign);
 	obtain(cursor, img.max_contrib, num_tiles, kChunkAlign);
 	obtain(cursor, img.bucket_offsets, num_tiles, kChunkAlign);
