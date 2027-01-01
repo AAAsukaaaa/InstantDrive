@@ -10,7 +10,7 @@ import numpy as np
 import torch
 
 from instantdrive import ply
-from instantdrive.checkpoint import FORMAT, validate, write_json
+from instantdrive.checkpoint import FORMAT, RESIDUAL_FORMAT, validate, write_json
 from instantdrive.layer_motion import local_positions, world_layer
 from instantdrive.layers import (
     compose_layers,
@@ -71,6 +71,61 @@ def scene(camera_count=5):
     }
     validate(state)
     return state
+
+
+class ResidualLayers(unittest.TestCase):
+    @staticmethod
+    def fixture():
+        model = scene(6)
+        t = model["tensors"]
+        n = 17 + 6890 + 39
+        for key in ["xyz", "dc", "scaling", "rotation", "opacity"]:
+            t[key] = t[key][:1].expand(n, *t[key].shape[1:]).clone()
+        t["sh_rest"] = torch.from_numpy(ply.pack(np.zeros((n, 45), np.float32)))
+        del t["temporal_rgb"]
+        t["field"] = t["field"][:0]
+        t["bones"] = torch.eye(4)[:3].repeat(4, 1, 24, 1, 1)
+        t["bones"][:, 0, 0, 0, 3] = 0.25
+        t["joints"] = torch.zeros(1, 6890, 4, dtype=torch.int32)
+        t["binding"] = torch.zeros(1, 6890, 4, 4)
+        t["binding"][0, :, 0, 3] = 1
+        t["body_residual"] = torch.zeros(2, 1, 6890, 3)
+        t["body_residual"][1, 0, 0, 0] = 0.15
+        model["format"] = RESIDUAL_FORMAT
+        model["offsets"][-1] = 17 + 6890
+        model["dimensions"] = [2, 1, 0, 1, 17, 55, 3, 3]
+        model["tracks"][1].update(node="SMPLNodes", points=6890)
+        validate(model)
+        return model
+
+    def test_residual_and_trajectory_round_trip(self):
+        model = self.fixture()
+        for frame in range(4):
+            local = local_positions(model, 1, frame)
+            self.assertAlmostEqual(local[0, 0], 0.25 + 0.05 * frame, places=6)
+            self.assertAlmostEqual(local[1, 0], 0.25, places=6)
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp) / "layers"
+            export_layers(model, root, 2)
+            moved = compose_layers(root, yaw=[(2, 90)])
+            self.assertTrue(
+                torch.equal(moved["tensors"]["body_residual"], model["tensors"]["body_residual"])
+            )
+            np.testing.assert_allclose(world_layer(moved, 1, 3)[0, :3], [0, 0.4, 0], atol=1e-6)
+
+    def test_missing_and_malformed_residual(self):
+        with self.assertRaises(ValueError):
+            validate({"format": RESIDUAL_FORMAT})
+        model = self.fixture()
+        model["tensors"]["body_residual"] = torch.zeros(2, 1, 6891, 3)
+        with self.assertRaises(ValueError):
+            validate(model)
+        del model["tensors"]["body_residual"]
+        with self.assertRaises(ValueError):
+            validate(model)
+        model["format"] = FORMAT
+        validate(model)
+        self.assertAlmostEqual(local_positions(model, 1, 3)[0, 0], 0.25)
 
 
 class SurroundLayers(unittest.TestCase):

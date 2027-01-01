@@ -39,6 +39,9 @@ struct Drive {
     float fieldLR, jointLR, humanWeight;
     float2* sideCoords;                // frozen normalized x and y for the warp adjoint
     int *owner;
+    // Optional body-local, post-skinning offsets. Dense [knot,body,vertex].
+    int residualKnots;
+    float4 *residual, *residualMean, *residualVariance;
     int4 *ranges;                       // chunks, each entirely within one actor
     float *invHeight, *actorState, *field;
     float4 *live;                       // two active views, local deformed position + coordinate

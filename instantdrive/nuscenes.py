@@ -19,7 +19,9 @@ def pose(row):
     return matrix
 
 
-def category(name):
+def category(name, include_pushables=False):
+    if include_pushables and name == "movable_object.pushable_pullable":
+        return "Pushable"
     if name.startswith("human.pedestrian."):
         return "Pedestrian"
     if name in ("vehicle.bicycle", "vehicle.motorcycle"):
@@ -78,7 +80,7 @@ def rows(path):
             raise ValueError(f"Unexpected data at end of {path}")
 
 
-def scenes(root, version, selection):
+def scenes(root, version, selection, *, include_pushables=False):
     def table(name):
         return rows(root / version / (name + ".json"))
 
@@ -102,7 +104,7 @@ def scenes(root, version, selection):
             data[key][channel] = row
             poses.add(row["ego_pose_token"])
     ego = {r["token"]: pose(r) for r in table("ego_pose") if r["token"] in poses}
-    kinds = {r["token"]: category(r["name"]) for r in table("category")}
+    kinds = {r["token"]: category(r["name"], include_pushables) for r in table("category")}
     instances = {r["token"]: kinds[r["category_token"]] for r in table("instance")}
     annotations = defaultdict(list)
     for r in table("sample_annotation"):
@@ -111,7 +113,13 @@ def scenes(root, version, selection):
             if kind:
                 width, length, height = r["size"]
                 annotations[r["sample_token"]].append(
-                    Box(r["instance_token"], kind, pose(r), [length, width, height], None)
+                    Box(
+                        r["instance_token"],
+                        kind,
+                        pose(r),
+                        [length, width, height],
+                        False if kind == "Pushable" else None,
+                    )
                 )
 
     def sensor(key, channel):

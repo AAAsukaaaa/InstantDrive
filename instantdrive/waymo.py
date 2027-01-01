@@ -169,7 +169,8 @@ def actors(path, frames, origin, smpl_model):
             raise ValueError((name, "Invalid timestamps"))
         world = np.array(a["obj_to_world"]).reshape(-1, 4, 4)
         local = (origin @ world).astype(np.float32)
-        length = float(np.linalg.norm(np.diff(local[:, :3, 3], axis=0), axis=-1).sum())
+        coords = world[:, :2, 3] if kind == "Pushable" else local[:, :3, 3]
+        length = float(np.linalg.norm(np.diff(coords, axis=0), axis=-1).sum())
         if length <= (1.0 if kind == "Vehicle" else 0.5):
             continue
         size = np.asarray(a["box_size"], np.float32).mean(0)
@@ -177,12 +178,12 @@ def actors(path, frames, origin, smpl_model):
         pose[t] = local
         valid = np.zeros(frames, bool)
         valid[t] = True
-        node = "RigidNodes" if kind == "Vehicle" else "DeformableNodes"
+        node = "RigidNodes" if kind in ("Vehicle", "Pushable") else "DeformableNodes"
         if kind == "Pedestrian" and i in human:
             mask = human[i]["valid_mask"].numpy().astype(bool) & valid
             if mask.sum() >= 2 and np.linalg.norm(np.diff(pose[mask, :3, 3], axis=0), axis=-1).sum() > 0.5:
                 node = "SMPLNodes"
-        if kind not in ("Vehicle", "Pedestrian", "Cyclist") or np.any(size <= 0):
+        if kind not in ("Vehicle", "Pedestrian", "Cyclist", "Pushable") or np.any(size <= 0):
             raise ValueError((i, kind, size))
         objects[i] = {
             "kind": kind,

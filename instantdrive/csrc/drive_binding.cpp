@@ -14,7 +14,7 @@ void bindDriveApi(py::module_& m) {
         driveProbe(frame,xyz.data_ptr<float>(),int(xyz.size(0)),c10::cuda::getCurrentCUDAStream());
     });
     m.def("bind_actors", [](const std::vector<int>& i, const std::vector<float>& f, const std::vector<at::Tensor>& ts) {
-        TORCH_CHECK((i.size()==16 || i.size()==22 || i.size()==23 || i.size()==24) && (f.size()==11 || f.size()==17 || f.size()==19 || f.size()==20), "Invalid InstantDrive settings");
+        TORCH_CHECK((i.size()==16 || i.size()==22 || i.size()==23 || i.size()==24 || i.size()==25) && (f.size()==11 || f.size()==17 || f.size()==19 || f.size()==20), "Invalid InstantDrive settings");
         Drive a{};
         // Slot 16 is the legacy log cap, with zero meaning disabled. An
         // optional explicit override in metres also supports 1 m and above.
@@ -51,7 +51,12 @@ void bindDriveApi(py::module_& m) {
         a.actors=i[n++]; a.cars=i[n++]; a.fields=i[n++]; a.bodies=i[n++];
         a.carPoints=i[n++]; a.chunks=i[n++]; a.knots=i[n++]; a.axes=i[n++];
         // Keep the existing optimizer slots. Older callers describe five cameras.
-        a.cameras=i.size()==24 ? i[23] : 5;
+        a.cameras=i.size()>=24 ? i[23] : 5;
+        a.residualKnots=i.size()==25 ? i[24] : 0;
+        TORCH_CHECK(!a.residualKnots || (a.bodies>0 && a.residualKnots>=2 &&
+                    a.residualKnots<=128 && a.residualKnots<=a.frames &&
+                    int64_t(a.bodies)*6890*a.residualKnots<=INT32_MAX),
+                    "Invalid SMPL residual dimensions");
         TORCH_CHECK(a.cameras==5 || a.cameras==6, "Expected five or six cameras");
         a.cameraReciprocal=static_cast<unsigned>(((1ull<<34)+a.cameras-1)/a.cameras);
         TORCH_CHECK(a.actors>0 && a.actors==a.cars+a.fields+a.bodies && a.cars>=0 && a.bodies>=0 &&
@@ -132,6 +137,14 @@ void bindDriveApi(py::module_& m) {
         if(a.groupMode) {
             TORCH_CHECK(a.steps>0,"Bounds only for training");
             a.groups=static_cast<float4*>(take(((int64_t(a.capacity)+31)/32)*8));
+        }
+        if(a.residualKnots) {
+            const int64_t slots=4LL*a.residualKnots*h*6890;
+            a.residual=static_cast<float4*>(take(slots));
+            if(a.steps) {
+                a.residualMean=static_cast<float4*>(take(slots));
+                a.residualVariance=static_cast<float4*>(take(slots));
+            }
         }
         TORCH_CHECK(n==int(ts.size()),"Unexpected tensors in drive binding");
         bindDrive(a);

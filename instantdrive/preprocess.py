@@ -70,9 +70,15 @@ def tracks(frames):
             a["frame_idx"].append(t)
             a["obj_to_world"].append(b.pose.tolist())
             a["box_size"].append(b.size)
+    # Preserve every existing track ID, including the keys in humanpose/smpl.pkl.
+    # Pushables have their own LiDAR tracks, not a Cityscapes person class.
+    for token in [k for k, obj in by_id.items() if obj["class_name"] == "Pushable"]:
+        by_id[token] = by_id.pop(token)
     moving = set()
     for key, item in by_id.items():
         coords = np.array(item["frame_annotations"]["obj_to_world"])[:, :3, 3]
+        if item["class_name"] == "Pushable":
+            coords = coords[:, :2]
         distance = np.linalg.norm(np.diff(coords, axis=0), axis=1).sum()
         if distance > (1.0 if item["class_name"] == "Vehicle" else 0.5):
             moving.add(key)
@@ -300,6 +306,8 @@ def run(args, start):
     args.data = args.data.expanduser().resolve(strict=True)
     output = args.output.expanduser().resolve()
     if args.dataset == "waymo":
+        if args.include_pushables:
+            raise ValueError("--include-pushables requires nuScenes annotations")
         from .raw_waymo import Waymo
 
         if not args.scene.isdecimal() or not args.data.is_file():
@@ -331,7 +339,7 @@ def run(args, start):
     stream = (
         [Waymo(args.data, args.scene)]
         if args.dataset == "waymo"
-        else scenes(args.data, args.version, args.scene)
+        else scenes(args.data, args.version, args.scene, include_pushables=args.include_pushables)
     )
     for scene in stream:
         if Path(scene.key).name != scene.key or scene.key in ("", ".", ".."):

@@ -11,6 +11,7 @@ from types import SimpleNamespace
 import torch
 
 FORMAT = "instantdrive-1"
+RESIDUAL_FORMAT = "instantdrive-smpl-residual-1"
 
 
 def write_json(path, value):
@@ -53,11 +54,13 @@ def snapshot(path, meta, scene, views, actors, compact_box_mult, *, retained=Non
     }
     if views.temporal_rgb is not None:
         tensors["temporal_rgb"] = views.temporal_rgb[..., :3]
+    if getattr(views, "body_residual", None) is not None:
+        tensors["body_residual"] = views.body_residual[..., :3]
     finite = [torch.isfinite(t).all() for t in tensors.values() if t.is_floating_point()]
     if not torch.stack(finite).all().item():
         raise FloatingPointError("Non-finite model parameters")
     state = {
-        "format": FORMAT,
+        "format": RESIDUAL_FORMAT if "body_residual" in tensors else FORMAT,
         "scene": meta["source"],
         "dataset": meta.get("dataset", "waymo"),
         "fps": meta.get("fps", 10.0),
@@ -90,7 +93,10 @@ def snapshot(path, meta, scene, views, actors, compact_box_mult, *, retained=Non
 
 
 def validate(state):
-    if state.get("format") != FORMAT:
+    if "tensors" not in state:
+        raise ValueError("Missing checkpoint tensors")
+    residual = "body_residual" in state["tensors"]
+    if state.get("format") != (RESIDUAL_FORMAT if residual else FORMAT):
         raise ValueError("Unknown checkpoint version")
     t = state["tensors"]
     n = len(t["xyz"])
@@ -143,6 +149,11 @@ def validate(state):
         if colors.ndim != 3 or not (2 <= len(colors) <= 128):
             raise ValueError("Invalid temporal appearance knot count")
         shapes["temporal_rgb"] = (len(colors), offsets[-1], 3)
+    if residual:
+        delta = t["body_residual"]
+        if not h or delta.ndim != 4 or not 2 <= len(delta) <= min(m, 128):
+            raise ValueError("Invalid SMPL residual dimensions")
+        shapes["body_residual"] = (len(delta), h, 6890, 3)
     if "appearance_poses" in t:
         shapes["appearance_poses"] = shapes["poses"]
     types = {"sh_rest": torch.int8, "joints": torch.int32, "valid": torch.bool}
@@ -303,6 +314,9 @@ class Renderer:
         self._tint = None if tint is None else torch.nn.functional.pad(tint, (0, 1))
         if self._tint is not None:
             self.buffers.append(self._tint)
+        delta = t.get("body_residual")
+        if delta is not None:
+            self.buffers.append(torch.nn.functional.pad(delta, (0, 1)))
         self._drive_dims = [
             n,
             m,
@@ -321,6 +335,7 @@ class Renderer:
             0,
             0,  # static bounds are disabled for rendering
             nc,
+            *([len(delta)] if delta is not None else []),
         ]
         self._drive_render = [0.0] * 11 + [
             1.0,

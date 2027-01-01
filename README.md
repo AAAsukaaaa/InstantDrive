@@ -58,6 +58,9 @@ The first build is separate from training. With the host compiler, CUDA toolkit 
 
 For raw Waymo or nuScenes, see [optional CUDA body pose estimation](docs/preprocessing.md#pedestrian-poses).
 Use `preprocess --hmr2 PATH` to generate poses, then `train --smpl-model PATH` to fit articulated pedestrians.
+Add `--smpl-residual-knots 32` to training to learn bounded per-vertex displacements after skinning.
+For nuScenes, `preprocess nuscenes --include-pushables` keeps annotated pushable objects as separate tracks.
+Both features are opt-in. See the [Chinese guide](docs/smpl-residual.zh-CN.md).
 Both flags are optional. Supply the two different licensed assets locally.
 
 Replace the root with your [processed dataset](#processed-waymo-data). Use a fresh output folder for each run. These Bash commands select one GPU.

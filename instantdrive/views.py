@@ -197,6 +197,19 @@ class Views(CameraSet):
         if args.static_bounds:
             self.groups = torch.zeros(((cap + 31) // 32, 8), device="cuda")
             self.drive.append(self.groups)
+        self.body_residual = None
+        knots = min(getattr(args, "smpl_residual_knots", 0), n) if actors.humans else 0
+        if knots:
+            from .motion import NV
+
+            self.body_residual = torch.zeros((knots, actors.humans, NV, 4), device="cuda")
+            self.drive.extend(
+                [
+                    self.body_residual,
+                    torch.zeros_like(self.body_residual),
+                    torch.zeros_like(self.body_residual),
+                ]
+            )
         self.filter_variance = args.filter_variance
         self.transmittance_stop = args.transmittance_stop
         backend.bind_actors(
@@ -218,6 +231,7 @@ class Views(CameraSet):
                 args.mix_every,
                 args.static_bounds,
                 nc,
+                *([knots] if knots else []),
             ],
             [
                 args.depth_weight,

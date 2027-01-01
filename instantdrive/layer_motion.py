@@ -50,6 +50,12 @@ def local_positions(state, actor, frame):
         weights = binding[:, k]
         nz = weights[:, 3] != 0
         xyz[nz] += np.einsum("nij,nj->ni", bones[joints[nz, k]], weights[nz])
+    if "body_residual" in tensors:
+        residual = tensors["body_residual"]
+        t = np.float32(frame) * np.float32((len(residual) - 1) / (state["frames"] - 1))
+        k = min(int(t), len(residual) - 2)
+        w = np.float32(np.clip(t - k, 0, 1))
+        xyz += (np.float32(1) - w) * residual[k, slot].numpy() + w * residual[k + 1, slot].numpy()
     return xyz
 
 
