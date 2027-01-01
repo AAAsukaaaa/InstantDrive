@@ -146,7 +146,7 @@ class CameraBuffers:
             mask(self.masks / "human" / (name + ".png"), 4)
 
 
-def actors(path, frames, origin, smpl_model):
+def actors(path, frames, origin, smpl_model, *, rigid_accessories=False):
     """Same time base, local frame, box size and movement thresholds as DriveStudio."""
     tracks = json.loads((path / "instances/instances_info.json").read_text())
     hpath = path / "humanpose/smpl.pkl"
@@ -171,7 +171,8 @@ def actors(path, frames, origin, smpl_model):
         local = (origin @ world).astype(np.float32)
         coords = world[:, :2, 3] if kind == "Pushable" else local[:, :3, 3]
         length = float(np.linalg.norm(np.diff(coords, axis=0), axis=-1).sum())
-        if length <= (1.0 if kind == "Vehicle" else 0.5):
+        # Luggage can be temporarily parked. Keep its independent observations.
+        if not (rigid_accessories and kind == "Pushable") and length <= (1.0 if kind == "Vehicle" else 0.5):
             continue
         size = np.asarray(a["box_size"], np.float32).mean(0)
         pose = np.tile(np.eye(4, dtype=np.float32), (frames, 1, 1))
@@ -321,6 +322,27 @@ def pack_rays(depth, labels, max_matte, seed, gather=None):
     return rays, m, dynamic
 
 
+def accessory_support(pts, rgb):
+    """Add only short local edges in rigid track coordinates, never a filled box."""
+    from scipy.spatial import cKDTree
+
+    if len(pts) < 4:
+        return pts, rgb
+    dist, ids = cKDTree(pts).query(pts, k=min(7, len(pts)))
+    src = np.broadcast_to(np.arange(len(pts))[:, None], ids.shape)
+    sel = (dist > 0.022) & (dist <= 0.125)
+    pairs = np.unique(np.sort(np.column_stack((src[sel], ids[sel])), axis=1), axis=0)
+    if not len(pairs):
+        return pts, rgb
+    x, y = pairs.T
+    middle = (pts[x] + pts[y]) * 0.5
+    # Deterministic 1.5 cm sampling limits duplicate seeds from dense returns.
+    keep = np.unique(np.floor(middle / 0.015).astype(np.int32), axis=0, return_index=True)[1]
+    keep = np.sort(keep)
+    c = ((rgb[x].astype(np.float32) + rgb[y]) * 0.5).round().astype(rgb.dtype)
+    return np.vstack((pts, middle[keep])), np.vstack((rgb, c[keep]))
+
+
 def allocate_vehicle_points(counts, cap):
     """Share the same overall rigid budget using observed returns per track."""
     if cap < 1 or any(n < 0 for n in counts.values()):
@@ -368,7 +390,9 @@ def prepare(a):
     origin = np.linalg.inv(all_ego[0])
     poses = origin @ all_ego
     ego = poses.astype(np.float32)
-    objects, human = actors(path, frames, origin, a.smpl_model)
+    objects, human = actors(
+        path, frames, origin, a.smpl_model, rigid_accessories=getattr(a, "rigid_accessories", False)
+    )
     val_path = path / "input_validation.json"
     val = json.loads(val_path.read_text()) if val_path.exists() else {}
     surround = val.get("dataset") == "nuscenes"
@@ -448,6 +472,9 @@ def prepare(a):
         else:
             pts = np.empty((0, 3), np.float32)
             rgb = np.empty((0, 3), np.uint8)
+        raw_count = len(pts)
+        if o["kind"] == "Pushable" and getattr(a, "rigid_accessories", False):
+            pts, rgb = accessory_support(pts, rgb)
         total = len(pts)
         limit = {"RigidNodes": a.vehicle_cap, "SMPLNodes": 4096, "DeformableNodes": a.deform_cap}[o["node"]]
         limit = budgets.get(i, limit)
@@ -468,7 +495,7 @@ def prepare(a):
                 "kind": o["kind"],
                 "node": o["node"],
                 "length_m": o["length"],
-                "raw_points": total,
+                "raw_points": raw_count,
                 "points": 6890 if o["node"] == "SMPLNodes" else len(pts),
                 "lidar_frames": len(hits),
                 "active_frames": int(o["valid"].sum()),

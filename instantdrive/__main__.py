@@ -87,6 +87,19 @@ def parser():
     prep.add_argument(
         "--mask-width", type=int, help="Segmentation width, multiple of 32 (Waymo 1280, nuScenes 960)"
     )
+    prep.add_argument(
+        "--holdout-every",
+        type=int,
+        default=0,
+        metavar="N",
+        help="Reserve every Nth interior timestamp before preprocessing (0 disables)",
+    )
+    prep.add_argument(
+        "--holdout-offset",
+        type=int,
+        metavar="K",
+        help="Original zero-based frame index modulo N to reserve (default N // 2)",
+    )
     prep.add_argument("--batch", type=int, default=12, help="Maximum number of images per CUDA batch")
     prep.add_argument("--workers", type=int, default=12)
     fit = commands.add_parser("train", help="Fit one scene and write an inference checkpoint")
@@ -133,6 +146,31 @@ def parser():
         type=int,
         default=0,
         help="Enable learned post-skinning XYZ offsets, 2..128 time knots (0 disables)",
+    )
+    fit.add_argument(
+        "--joint-confidence",
+        action="store_true",
+        help="Scale per-vertex temporal penalties by observation quality and joint motion",
+    )
+    fit.add_argument(
+        "--cart-supervision",
+        choices=["geometry", "silhouette", "both"],
+        help="Apply annotated rigid cart constraints during training",
+    )
+    fit.add_argument(
+        "--cart-labels", type=Path, help="Local cart observations JSON (default SCENE/cart_labels.json)"
+    )
+    fit.add_argument(
+        "--smpl-adaptive",
+        action="store_true",
+        help="Adapt temporal support per body and smooth local offsets in CUDA",
+    )
+    fit.add_argument("--residual-velocity", type=float, default=0.0015)
+    fit.add_argument("--residual-acceleration", type=float, default=0.0005)
+    fit.add_argument(
+        "--rigid-accessories",
+        action="store_true",
+        help="Densify nearby LiDAR samples of independently tracked pushables",
     )
     fit.add_argument(
         "--verify",
@@ -262,6 +300,28 @@ def main():
             args.smpl_model = args.smpl_model.resolve(strict=True)
         if args.smpl_residual_knots and (not args.smpl_model or not 2 <= args.smpl_residual_knots <= 128):
             raise ValueError("SMPL residuals require --smpl-model and 2..128 temporal knots")
+        if args.joint_confidence and not args.smpl_adaptive:
+            raise ValueError("--joint-confidence needs --smpl-adaptive")
+        if args.cart_supervision and not args.rigid_accessories:
+            raise ValueError("--cart-supervision needs --rigid-accessories")
+        if args.cart_labels and not args.cart_supervision:
+            raise ValueError("--cart-labels needs --cart-supervision")
+        if args.cart_supervision:
+            args.cart_labels = (args.cart_labels or args.input / "cart_labels.json").expanduser().resolve()
+            if not args.cart_labels.is_file():
+                raise FileNotFoundError(
+                    f"Supply --cart-labels with registered cart observations: {args.cart_labels}"
+                )
+        if not 0 <= args.residual_velocity <= 0.05 or not 0 <= args.residual_acceleration <= 0.02:
+            raise ValueError("Expected residual velocity 0..0.05 and acceleration 0..0.02")
+        if not args.smpl_adaptive and (
+            args.residual_velocity != 0.0015 or args.residual_acceleration != 0.0005
+        ):
+            raise ValueError("--residual-velocity and --residual-acceleration need --smpl-adaptive")
+        if args.smpl_adaptive and not args.smpl_residual_knots:
+            raise ValueError("Adaptive residuals require a positive --smpl-residual-knots cap")
+        if args.rigid_accessories and args.input_cache:
+            raise ValueError("Use uncached LiDAR for independent accessory initialization")
         if args.input_cache:
             args.input_cache = args.input_cache.expanduser().resolve()
             if args.smpl_model:

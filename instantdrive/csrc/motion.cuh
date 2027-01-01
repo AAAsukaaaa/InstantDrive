@@ -65,15 +65,23 @@ __device__ __forceinline__ float3 skinVertex(int frame,int i,float3 g) {
 }
 // Each SMPL vertex can move relative to its skinned centre. The learned
 // offset lives in the actor frame, so a rigid scene edit moves both together.
-__device__ __forceinline__ int residualSlot(int frame,float& w) {
-    const float t=frame*((ds.residualKnots-1.f)/(ds.frames-1));
-    const int k=min(int(t),ds.residualKnots-2);
+__device__ __forceinline__ int residualSlot(int frame,int body,float& w) {
+    float t=frame*((ds.residualKnots-1.f)/(ds.frames-1));
+    int n=ds.residualKnots;
+    if(ds.residualPlan) {
+        const float4 plan=ds.residualPlan[2*body];
+        n=min(n,max(2,int(plan.z)));
+        t=fmaxf(0.f,(t-plan.x)/fmaxf(plan.y,1.f));
+        t=fminf(float(n-1),t);
+    }
+    const int k=min(int(t),n-2);
     w=__saturatef(t-k);
     return k;
 }
 __device__ __forceinline__ float3 residualPoint(int frame,int i,float3 p) {
     float w;
-    const int k=residualSlot(frame,w), stride=6890*ds.bodies;
+    const int stride=6890*ds.bodies;
+    const int k=residualSlot(frame,(i-(ds.rigid-stride))/6890,w);
     const int idx=k*stride+i-(ds.rigid-stride);
     const float4 a=ds.residual[idx], b=ds.residual[idx+stride];
     return mAdd(p,{(1.f-w)*a.x+w*b.x,(1.f-w)*a.y+w*b.y,(1.f-w)*a.z+w*b.z});
@@ -142,9 +150,43 @@ __global__ void motionAdjoint(Cameras cams) {
 // An independent additive branch has the same local force as the skinned
 // centre. One thread owns each vertex. Combine common knots across both
 // views before updating either moment, including stereo at one timestamp.
-__device__ __forceinline__ void residualAdam(int idx,float3 g) {
+// Decoupled coordinate descent on 1/2 (lambda_v ||D1 p||^2 + lambda_a ||D2 p||^2).
+// Use only complete stencils; do not pull the endpoints toward zero.
+// One CUDA thread owns ALL temporal slots of a vertex, including both views.
+// Subsequent coordinates see the latest neighbours (Gauss-Seidel order).
+__device__ __forceinline__ float3 temporalPenalty(int idx,int k,int stride,int body) {
+    const float4 plan=ds.residualPlan[2*body], gain=ds.residualPlan[2*body+1];
+    const int n=min(ds.residualKnots,max(2,int(plan.z)));
+    float3 grad={};
+    #pragma unroll
+    for(int j=-1;j<=0;++j) {
+        if(k+j<0 || k+j+1>=n) continue;
+        const float4 a=ds.residual[idx+j*stride], b=ds.residual[idx+(j+1)*stride];
+        // Every coordinate of a finite difference must use the same edge weight.
+        const float* w=ds.jointGain;
+        const float edge=w ? .5f*(w[idx+j*stride]+w[idx+(j+1)*stride]) : 1.f;
+        const float r=(j==0 ? gain.x : -gain.x)*edge;
+        grad=mAdd(grad,{r*(a.x-b.x),r*(a.y-b.y),r*(a.z-b.z)});
+    }
+    #pragma unroll
+    for(int j=-2;j<=0;++j) {
+        if(k+j<0 || k+j+2>=n) continue;
+        const float4 a=ds.residual[idx+j*stride], b=ds.residual[idx+(j+1)*stride],
+                     c=ds.residual[idx+(j+2)*stride];
+        const float* w=ds.jointGain;
+        const float triple=w ? (w[idx+j*stride]+w[idx+(j+1)*stride]+w[idx+(j+2)*stride])*(1.f/3.f) : 1.f;
+        const float r=(j==-1 ? -2.f*gain.y : gain.y)*triple;
+        grad=mAdd(grad,{r*(a.x-2.f*b.x+c.x),r*(a.y-2.f*b.y+c.y),r*(a.z-2.f*b.z+c.z)});
+    }
+    return grad;
+}
+__device__ __forceinline__ void residualAdam(int idx,int k,int body,float3 g) {
     if(g.x==0.f && g.y==0.f && g.z==0.f) return;
     float4 p=ds.residual[idx],m=ds.residualMean[idx],v=ds.residualVariance[idx];
+    if(ds.residualPlan) {
+        const float3 gReg=temporalPenalty(idx,k,6890*ds.bodies,body);
+        p.x-=gReg.x; p.y-=gReg.y; p.z-=gReg.z;
+    }
     const float lr=ds.fieldLR*decay(),corr=correction(++p.w);
     p.x-=adam(g.x,m.x,v.x,lr,corr,1e-10f);
     p.y-=adam(g.y,m.y,v.y,lr,corr,1e-10f);
@@ -171,7 +213,7 @@ __global__ void residualStep(Cameras cams) {
         if(!mActive(cams.uid(b),id)) continue;
         g[b]=ds.itemGrad[2*(b*ds.rigid+i)];
         if(g[b].x!=0.f || g[b].y!=0.f || g[b].z!=0.f)
-            slot[b]=residualSlot(driveFrame(cams.uid(b)),w[b]);
+            slot[b]=residualSlot(driveFrame(cams.uid(b)),v/6890,w[b]);
     }
     #pragma unroll
     for(int b=0;b<B;b++) {
@@ -187,7 +229,7 @@ __global__ void residualStep(Cameras cams) {
                 const float a=k==slot[r] ? 1.f-w[r] : w[r];
                 total=mAdd(total,{a*g[r].x,a*g[r].y,a*g[r].z});
             }
-            residualAdam(k*count+v,total);
+            residualAdam(k*count+v,k,v/6890,total);
         }
     }
 }

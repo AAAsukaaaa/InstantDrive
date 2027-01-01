@@ -55,7 +55,12 @@ def snapshot(path, meta, scene, views, actors, compact_box_mult, *, retained=Non
     if views.temporal_rgb is not None:
         tensors["temporal_rgb"] = views.temporal_rgb[..., :3]
     if getattr(views, "body_residual", None) is not None:
-        tensors["body_residual"] = views.body_residual[..., :3]
+        if getattr(views, "residual_plan", None) is not None:
+            from .adaptive import expand
+
+            tensors["body_residual"] = expand(views.body_residual, views.residual_plan)
+        else:
+            tensors["body_residual"] = views.body_residual[..., :3]
     finite = [torch.isfinite(t).all() for t in tensors.values() if t.is_floating_point()]
     if not torch.stack(finite).all().item():
         raise FloatingPointError("Non-finite model parameters")

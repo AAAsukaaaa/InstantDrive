@@ -197,11 +197,24 @@ class Views(CameraSet):
         if args.static_bounds:
             self.groups = torch.zeros(((cap + 31) // 32, 8), device="cuda")
             self.drive.append(self.groups)
+        self.joint_report = None
+        self.residual_plan = None
         self.body_residual = None
         knots = min(getattr(args, "smpl_residual_knots", 0), n) if actors.humans else 0
         if knots:
             from .motion import NV
 
+            if getattr(args, "smpl_adaptive", False):
+                from .adaptive import plan
+
+                knots, layout = plan(
+                    actors.valid[:, -actors.humans :].cpu().numpy(),
+                    meta["fps"],
+                    knots,
+                    args.residual_velocity,
+                    args.residual_acceleration,
+                )
+                self.residual_plan = torch.from_numpy(layout).cuda()
             self.body_residual = torch.zeros((knots, actors.humans, NV, 4), device="cuda")
             self.drive.extend(
                 [
@@ -210,6 +223,15 @@ class Views(CameraSet):
                     torch.zeros_like(self.body_residual),
                 ]
             )
+            if self.residual_plan is not None:
+                self.drive.append(self.residual_plan)
+                if getattr(args, "joint_confidence", False):
+                    from .joint_gain import joint_gain
+
+                    gains, self.joint_report = joint_gain(
+                        args.input, actors, self.residual_plan, knots, meta["fps"]
+                    )
+                    self.drive.append(gains)
         self.filter_variance = args.filter_variance
         self.transmittance_stop = args.transmittance_stop
         backend.bind_actors(
@@ -232,6 +254,7 @@ class Views(CameraSet):
                 args.static_bounds,
                 nc,
                 *([knots] if knots else []),
+                *([2 if self.joint_report else 1] if self.residual_plan is not None else []),
             ],
             [
                 args.depth_weight,

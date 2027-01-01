@@ -8,7 +8,7 @@ import tempfile
 from collections import deque
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass
-from itertools import product
+from itertools import pairwise, product
 from pathlib import Path
 from time import perf_counter
 
@@ -243,9 +243,41 @@ def metadata(scene, root):
     return moving, len(annotations)
 
 
+def _holdout_offset(every, offset):
+    if every == 0 and offset is None:
+        return None
+    if every < 2 or (offset is not None and not 0 <= offset < every):
+        raise ValueError("Use --holdout-every N >= 2 and an optional offset 0 <= K < N")
+    return every // 2 if offset is None else offset
+
+
+def training_split(scene, every, offset):
+    """Exclude held frames before computing masks, track IDs, LiDAR or pose priors."""
+    offset = _holdout_offset(every, offset)
+    if offset is None:
+        return scene, None
+    from copy import copy
+
+    times = [f.time for f in scene.frames]
+    n = len(times)
+    if any(a >= b for a, b in pairwise(times)):
+        raise ValueError("Holdout requires strictly increasing frame timestamps")
+    test = [i for i in range(1, n - 1) if i % every == offset]
+    if not test:
+        raise ValueError("No interior frames selected by the holdout interval and offset")
+    held = set(test)
+    train = [i for i in range(n) if i not in held]
+    subset = copy(scene)
+    subset.frames = [scene.frames[i] for i in train]
+    return subset, {"scene": scene.key, "n": n, "train": train, "test": test, "all_us": times}
+
+
 def convert(scene, dest, net, args, start, pose_net=None):
     if dest.exists():
         raise FileExistsError(f"Scene already exists: {dest}")
+    scene, split = training_split(
+        scene, getattr(args, "holdout_every", 0), getattr(args, "holdout_offset", None)
+    )
     loaded = perf_counter()
     torch.cuda.reset_peak_memory_stats()
     with tempfile.TemporaryDirectory(prefix=".ingest-", dir=dest.parent) as temp:
@@ -290,6 +322,9 @@ def convert(scene, dest, net, args, start, pose_net=None):
         }
         if poses is not None:
             report.update(smpl=summary, pose_inference_and_save_sec=end - masks_ready)
+        if split is not None:
+            (root / "split.json").write_text(json.dumps(split, indent=2), encoding="utf8")
+            report["held_out_frames"] = len(split["test"])
         (root / "input_validation.json").write_text(json.dumps(report, indent=2, allow_nan=False))
         os.rename(root, dest)
     print(json.dumps({k: v for k, v in report.items() if not k.endswith("_us")}), flush=True)
@@ -299,6 +334,7 @@ def convert(scene, dest, net, args, start, pose_net=None):
 def run(args, start):
     if args.mask_width is None:
         args.mask_width = 1280 if args.dataset == "waymo" else 960
+    _holdout_offset(args.holdout_every, args.holdout_offset)
     if args.pose_batch < 1:
         raise ValueError("--pose-batch must be positive")
     if args.workers < 1 or args.batch < 1 or args.mask_width % 32 or not 128 <= args.mask_width <= 2048:

@@ -20,7 +20,12 @@ def pose(row):
 
 
 def category(name, include_pushables=False):
-    if include_pushables and name == "movable_object.pushable_pullable":
+    if include_pushables and name in (
+        "movable_object.pushable_pullable",
+        "human.pedestrian.stroller",
+        "movable_object.luggage",
+        "movable_object.suitcase",
+    ):
         return "Pushable"
     if name.startswith("human.pedestrian."):
         return "Pedestrian"

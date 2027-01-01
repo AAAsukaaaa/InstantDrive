@@ -41,6 +41,10 @@ struct Drive {
     int *owner;
     // Optional body-local, post-skinning offsets. Dense [knot,body,vertex].
     int residualKnots;
+    // Training only: [first grid index, grid stride, local count, reserved]
+    // and [velocity, acceleration, 0, 0] per SMPL track.
+    const float4 *residualPlan;
+    const float *jointGain; // training-only [knot,body,vertex], blended by skin weights
     float4 *residual, *residualMean, *residualVariance;
     int4 *ranges;                       // chunks, each entirely within one actor
     float *invHeight, *actorState, *field;

@@ -14,7 +14,7 @@ void bindDriveApi(py::module_& m) {
         driveProbe(frame,xyz.data_ptr<float>(),int(xyz.size(0)),c10::cuda::getCurrentCUDAStream());
     });
     m.def("bind_actors", [](const std::vector<int>& i, const std::vector<float>& f, const std::vector<at::Tensor>& ts) {
-        TORCH_CHECK((i.size()==16 || i.size()==22 || i.size()==23 || i.size()==24 || i.size()==25) && (f.size()==11 || f.size()==17 || f.size()==19 || f.size()==20), "Invalid InstantDrive settings");
+        TORCH_CHECK((i.size()==16 || i.size()==22 || i.size()==23 || i.size()==24 || i.size()==25 || i.size()==26) && (f.size()==11 || f.size()==17 || f.size()==19 || f.size()==20), "Invalid InstantDrive settings");
         Drive a{};
         // Slot 16 is the legacy log cap, with zero meaning disabled. An
         // optional explicit override in metres also supports 1 m and above.
@@ -52,7 +52,7 @@ void bindDriveApi(py::module_& m) {
         a.carPoints=i[n++]; a.chunks=i[n++]; a.knots=i[n++]; a.axes=i[n++];
         // Keep the existing optimizer slots. Older callers describe five cameras.
         a.cameras=i.size()>=24 ? i[23] : 5;
-        a.residualKnots=i.size()==25 ? i[24] : 0;
+        a.residualKnots=i.size()>=25 ? i[24] : 0;
         TORCH_CHECK(!a.residualKnots || (a.bodies>0 && a.residualKnots>=2 &&
                     a.residualKnots<=128 && a.residualKnots<=a.frames &&
                     int64_t(a.bodies)*6890*a.residualKnots<=INT32_MAX),
@@ -145,6 +145,11 @@ void bindDriveApi(py::module_& m) {
                 a.residualMean=static_cast<float4*>(take(slots));
                 a.residualVariance=static_cast<float4*>(take(slots));
             }
+        }
+        if(i.size()==26) {
+            TORCH_CHECK((i[25]==1 || i[25]==2) && a.steps>0 && a.residualKnots>=2, "Invalid adaptive training mode");
+            a.residualPlan=static_cast<const float4*>(take(8*h));
+            if(i[25]==2) a.jointGain=static_cast<const float*>(take(6890LL*a.residualKnots*h));
         }
         TORCH_CHECK(n==int(ts.size()),"Unexpected tensors in drive binding");
         bindDrive(a);

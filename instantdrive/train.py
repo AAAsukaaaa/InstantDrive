@@ -65,6 +65,13 @@ def train(args, start_wall, *, retained=None):
     bbox = np.array(meta["aabb"])
     extent = float(np.max(bbox[1] - bbox[0]) * 0.55)
     views = Views(args, meta, schedule, actors, cameras, targets)
+    cart = None
+    if getattr(args, "cart_supervision", None):
+        from .cart import Cart
+
+        cart = Cart(args, actors, views, meta)
+        xyz[:n] = actors.xyz
+        colors[:n] = actors.rgb
     del targets
     torch.cuda.empty_cache()
     print(
@@ -117,6 +124,8 @@ def train(args, start_wall, *, retained=None):
     for step in sorted(i for i in checkpoints if 1 <= i < opt.iterations):
         state.train_range(first, step)
         first = step + 1
+        if cart is not None and step % 500 == 0:
+            cart.step(g.gaussian_parameters, step)
         if step in schedule.density_iterations:
             state.densify_and_prune(step)
             if views.groups is not None:
@@ -143,6 +152,8 @@ def train(args, start_wall, *, retained=None):
             if counters[2] or not torch.isfinite(views.variables).all().item():
                 raise FloatingPointError("Nonfinite CUDA state")
     state.finalize_training()
+    if cart is not None:
+        cart.step(g.gaussian_parameters, args.steps)
     torch.cuda.synchronize()
     end = time.perf_counter()
     counts = views.counters.cpu().numpy()
@@ -235,6 +246,10 @@ def train(args, start_wall, *, retained=None):
     state.release_buffers()
     g.release_training_storage()
     del state
+    if cart is not None:
+        report["cart_supervision"] = cart.report(g.gaussian_parameters)
+    if views.joint_report is not None:
+        report["joint_gain"] = views.joint_report
     if views.body_residual is not None:
         delta = views.body_residual
         lengths = torch.linalg.vector_norm(delta[..., :3], dim=-1)
@@ -245,6 +260,9 @@ def train(args, start_wall, *, retained=None):
             "max_m": float(lengths.max()),
             "mean_updated_m": float(lengths.sum() / active.sum().clamp_min(1)),
         }
+        if views.residual_plan is not None:
+            report["smpl_residual"]["plan"] = views.residual_plan.cpu().tolist()
+            report["smpl_residual"]["body_ids"] = actors.body["ids"]
         if float(lengths.max()) > 0.18001:
             raise RuntimeError("SMPL residual exceeded its displacement limit")
     report["model_bytes"] = snapshot(
