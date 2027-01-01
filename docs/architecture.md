@@ -52,6 +52,10 @@ The common 32-bit word holds the low 16 position bits, a high-plane flag and the
 
 The training loader calibrates each camera against its original image size. For cross-resolution evaluation the map is recomputed from the source calibration to avoid scaling an already rounded side-camera height. Metrics use undistorted input views. Odd-height videos gain one padding row for the encoder. The PNG and metric paths use the original render height.
 
+## Optional motion supervision
+
+The raw converter can split frames before initializing tracks, masks, point clouds or pose priors. `pose.py` selects a visible crop per tracked pedestrian. `hmr2.py` predicts a local pose prior with externally supplied weights. CUDA applies the optional displacement after skinning and before the actor transform. The adaptive solver works on a per-body time grid and expands it to a common grid on save. Visibility and joint-motion weights affect regularization during training only. Independent pushables occupy rigid actor slots. When enabled, the cart prior uses local annotations for one track and reserves only interpolated samples for geometry. See [motion options](smpl-residual.md) for checkpoint and label details.
+
 ## Editable checkpoints
 
 Every new export has a derived `actors.csv` inventory. Its frame intervals are inclusive and retain gaps. A recommended frame is chosen by projected center, depth and distance to the border. It can be occluded. The JSON and PLY files remain authoritative, so earlier exports work without this CSV.

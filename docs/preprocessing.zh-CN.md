@@ -107,7 +107,15 @@ python -m instantdrive train --data data/body --scene 100 --profile quality -o o
 1. 对每条移动行人轨迹，用标定参数和拍摄位姿投影三维框，再用同一次分割中的人像像素筛选。要求原图可见框高至少 40 像素，至少 65% 的投影框在画面内，框内人像占比至少 8%，中心区域存在人像像素。每人每帧最多选择一路相机。多人重叠或严重遮挡时，姿态和身份仍可能有误。
 2. CPU 负责解码和轨迹关联。CUDA 完成图像裁剪、半精度 ViT-H 编码、单精度人体参数回归及旋转转换。`--pose-batch` 默认 32 人，可按显存调整。批量处理多个场景只加载一次网络。
 3. `humanpose/smpl.pkl` 保存相机坐标下的根朝向、23 个关节的局部旋转、逐轨迹体型中位数、相机编号和有效帧。训练时转换到场景坐标，缺帧在物体局部坐标中借用邻近姿态。至少两帧有效且有效位置累计移动超过 0.5 米，训练才会采用 SMPL。其余有激光点支持的行人沿用可形变模型。开启 SMPL 时请勿启用训练输入缓存。
-4. `input_validation.json` 统计测量数，训练输出的 `scene.json` 记录实际采用的 `SMPLNodes`。`humanpose/observations.json` 与 `humanpose/pedestrians/` 供核查和评测使用。后者在姿态筛选前生成，采用分割分辨率，空掩码省略。两者均不参与训练。
+4. `input_validation.json` 统计测量数，训练输出的 `scene.json` 记录实际采用的 `SMPLNodes`。`humanpose/observations.json` 与 `humanpose/pedestrians/` 供核查和评测使用。后者在姿态筛选前生成，采用分割分辨率，空掩码省略。行人掩码只用于评测。启用 `--joint-confidence` 时，训练还会读取选中的观测及激光雷达时间戳。
+
+## 留出帧与附加轨迹
+
+默认保留全部帧。任一种原始数据转换命令都可加 `--holdout-every 5 --holdout-offset 2`。间隔 N 至少为 2，偏移 K 默认为 `N // 2`，取值 0 到 N−1。保留序列首尾帧，留出中间原始帧号除以 N 余 K 的帧。时间戳必须严格递增，留出集不能为空。
+
+转换器先划分帧，再进行轨迹编号、姿态关联、分割和点云初始化。`split.json` 保存场景、原始总帧数、训练与留出帧号 `train`、`test`，以及原始微秒时间戳 `all_us`。输出目录只写训练帧，文件按训练序号从 0 排列。留出帧评测需要另外保留原始数据。对该目录执行 `render --evaluate` 得到的是训练视角分数。恒定帧率播放会压缩跨过留出帧的时间间隔。
+
+nuScenes 可加 `--include-pushables` 单独保留推拉物体、婴儿车和行李，不适用于 Waymo。可选的[推车标注](smpl-residual.zh-CN.md)须与当前输出场景、轨迹和帧划分匹配。
 
 ## 占用和计时
 

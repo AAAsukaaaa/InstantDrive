@@ -120,13 +120,15 @@ Remove-Item Env:\INSTANTDRIVE_TEST_CUDA
 
 ```bash
 python -m pip wheel --no-deps --no-build-isolation . -w dist
-python -m pip install --no-deps dist/instantdrive-0.3.0-py3-none-any.whl
+python -m pip install --no-deps dist/instantdrive-0.4.0-py3-none-any.whl
 python -m pip check
 ```
 
 Install the wheel in a fresh environment with the runtime dependencies already installed and adapt its filename to the generated version. Verify imports outside the source tree. The wheel includes C++/CUDA source, Python modules and license files. Compile the extension on the target system.
 
-### Install the release wheel
+### Reproduce v0.3.0 with the archived wheel
+
+Use the source installation above for v0.4.0. The older wheel predates the [motion and holdout options](smpl-residual.md).
 
 Download the wheel and `SHA256SUMS` from [v0.3.0](https://github.com/AAAsukaaaa/InstantDrive/releases/tag/v0.3.0) into one fresh directory. With CUDA-enabled PyTorch already installed, verify the file and install the wheel from that directory. Run outside a cloned source tree to check the installed package.
 
@@ -141,17 +143,17 @@ The wheel contains portable source. CUDA compilation still uses your local toolk
 
 ### Upgrade an existing checkout
 
-Keep the environment and current outputs until a new run verifies. Use a clean source checkout. For a pinned install, fetch tags and check out `v0.3.0`. If you have local changes, use a separate working tree or clone. From the selected source root and an activated CUDA environment, run the following commands.
+Keep the environment and current outputs until a new run verifies. Use a clean source checkout. For v0.4.0 use the current source and save the output of `git rev-parse HEAD` for reproducibility. If you have local changes, use a separate working tree or clone. From the selected source root and an activated CUDA environment, run the following commands.
 
 ```sh
 python -m pip install -r requirements.txt
 python -m pip install --no-deps --no-build-isolation -e .
 python -m pip check
-python -c "import instantdrive as x; print(x.__file__); assert x.__version__=='0.3.0'"
+python -c "import instantdrive as x; print(x.__file__); assert x.__version__=='0.4.0'"
 python -m instantdrive build --arch 8.9
 ```
 
-The example target is Ada. Omit `--arch 8.9` for automatic selection on a different visible GPU. Version 0.3.0 packages its CUDA headers and uses `setuptools>=77.0.3,<81`. Existing five-camera inference checkpoints retain their format. An input cache may require one fresh preparation. A complete output directory is never reused for a new fit.
+The example target is Ada. Omit `--arch 8.9` for automatic selection on a different visible GPU. Version 0.4.0 packages its CUDA headers and uses `setuptools>=77.0.3,<81`. Existing five-camera inference checkpoints retain their format. An input cache may require one fresh preparation. A complete output directory is never reused for a new fit.
 
 ### Choose a data path
 
@@ -169,6 +171,10 @@ python -m instantdrive render "$R" --camera 0 1 2 3 4 5 --width 960 --evaluate "
 ```
 
 These commands run one 2 Hz scene at 960 × 540. Default `quality` starts with 649 warmup steps. Use `--profile quality --full-resolution` for a larger, full-width model. The [results](validation-v0.3.0.md) compare time, image quality and range error.
+
+### Optional pose and cart models
+
+Basic Waymo and nuScenes reconstruction needs no human model. For HMR2 supply a trusted local ViT-H checkpoint during conversion. For SMPL training, provide a licensed neutral template and a matching pose file. Use a separate output for each split. Do not reuse `--input-cache` with `--smpl-model` or `--rigid-accessories`. Keep datasets, weights, landmark labels and generated scenes outside Git. See [motion models](smpl-residual.md) for constraints and commands. On an 8 GB GPU begin with `turbo960` and reduce `--batch` and `--pose-batch` if converting locally. The HMR2 checkpoint itself must fit in memory.
 
 ## 3. Check processed Waymo inputs
 

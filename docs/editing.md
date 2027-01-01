@@ -144,6 +144,10 @@ Keep the original point order when moving existing actor points. If counts chang
 
 Keyframes are strictly increasing lists of `[frame, dx, dy, dz, yaw]`. An edit log requires a matching scene string and a `changes` array. Static brush entries use `center_m` and `radius_m` with optional `translation_m`, `rgb_delta`, `hidden` and `max_scale_m`. Actor brushes add an integer `id` and use local, undeformed coordinates. Preserve the recorded `brush_order`. Dynamic-only baking skips static operations.
 
+### Edit skinned actors and pushables
+
+A [post-skinning displacement model](smpl-residual.md) stores `body_residual` in the actor deformation NPZ alongside bones and skinning data. Keep every sidecar, vertex count and vertex ordering when transferring or editing a scene. Translate, rotate or hide the track to preserve local motion. An independently tracked Pushable has its own ID. Hiding or moving a person will leave that object in place, so apply paired edits explicitly when needed. On a train-only subset use the compact training frame numbers from `split.json`.
+
 ## 6. Occlusions and quality checks
 
 A removed vehicle may uncover residual color, a hole or unobserved texture. For a vehicle on a locally planar road, estimate an independent road copy from the original, unmoved scene. The method extrapolates nearby texture. Unseen markings, shadows and objects remain uncertain.

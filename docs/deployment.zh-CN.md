@@ -127,11 +127,13 @@ Remove-Item Env:\INSTANTDRIVE_TEST_CUDA
 
 ```bash
 python -m pip wheel --no-deps --no-build-isolation . -w dist
-python -m pip install --no-deps dist/instantdrive-0.3.0-py3-none-any.whl
+python -m pip install --no-deps dist/instantdrive-0.4.0-py3-none-any.whl
 python -m pip check
 ```
 
-### 直接安装发布包
+### 用旧版发布包复现 v0.3.0
+
+部署 v0.4.0 请用上方的源码安装步骤。旧版 wheel 不包含本次新增的[人体、留出帧和推车选项](smpl-residual.zh-CN.md)。
 
 从 [v0.3.0 发布页](https://github.com/AAAsukaaaa/InstantDrive/releases/tag/v0.3.0) 将 wheel 和 `SHA256SUMS` 放到同一个新目录。先安装 CUDA 版 PyTorch，再切换到这个目录验证文件并安装。请在源码目录外检查导入位置。
 
@@ -146,17 +148,21 @@ wheel 携带可移植源码，仍需本机 CUDA 工具链与 C++ 编译器。运
 
 ### 从旧版升级
 
-先保留旧环境与训练结果，在干净的源码目录中升级。需要精确复现时可用 `git fetch --tags` 取得标签，再检出 `v0.3.0`。有本地修改时，请用独立的工作树或新克隆的目录。激活已安装 CUDA 版 PyTorch 的环境后，在源码根目录执行以下命令。
+先保留旧环境与训练结果，在干净的源码目录中升级。部署 v0.4.0 时请使用当前源码，用 `git rev-parse HEAD` 记录实际提交，便于复现。有本地修改时，请用独立的工作树或新克隆的目录。激活已安装 CUDA 版 PyTorch 的环境后，在源码根目录执行以下命令。
 
 ```sh
 python -m pip install -r requirements.txt
 python -m pip install --no-deps --no-build-isolation -e .
 python -m pip check
-python -c "import instantdrive as x; print(x.__file__); assert x.__version__=='0.3.0'"
+python -c "import instantdrive as x; print(x.__file__); assert x.__version__=='0.4.0'"
 python -m instantdrive build --arch 8.9
 ```
 
-示例目标是 Ada 架构。其他显卡可在设备可见时省略 `--arch 8.9`，让程序自动选择架构。v0.3.0 的 wheel 包含 CUDA 头文件，构建工具使用 `setuptools>=77.0.3,<81`。旧版五相机推理模型仍可读取。升级后的输入缓存可能需要重新生成。训练请使用新的输出目录。
+示例目标是 Ada 架构。其他显卡可在设备可见时省略 `--arch 8.9`，让程序自动选择架构。v0.4.0 的 wheel 包含 CUDA 头文件，构建工具使用 `setuptools>=77.0.3,<81`。旧版五相机推理模型仍可读取。升级后的输入缓存可能需要重新生成。训练请使用新的输出目录。
+
+### 可选的人体和推车模型
+
+基础重建无需人体权重。提取姿态时提供可信的 HMR2 ViT-H 权重，使用 SMPL 训练时提供已授权的中性模板和匹配的姿态文件。不同帧划分使用独立目录。指定 `--smpl-model` 或 `--rigid-accessories` 时关闭 `--input-cache`。数据、权重、推车标注和重建结果保存在本地。具体命令见[人体与推车教程](smpl-residual.zh-CN.md)。8 GB 显卡可先用 `turbo960` 训练。如在本机转换数据，可按显存降低 `--batch` 和 `--pose-batch`，但仍需为 HMR2 权重本身留出空间。
 
 ### 按数据来源选择入口
 

@@ -19,9 +19,12 @@ MIT License. The complete copyright and permission notice is in
 licenses/DriveStudio.txt. Adaptations include Waymo coordinate conventions,
 track selection, camera and mask handling, and optional body initialization.
 
-InstantDrive v0.3.0 includes raw-data conversion, six-camera scheduling,
+InstantDrive v0.4.0 includes raw-data conversion, six-camera scheduling,
 editable layers and an extended contributor representation in CUDA.
 The module for nuScenes reads separately supplied metadata and keyframes.
+Optional extensions include learned post-skinning offsets, per-track
+temporal regularization, and rigid pushable constraints. The repository
+contains no user-provided landmark observations or third-party weights.
 
 4DHumans / HMR2, Copyright (c) 2023 UC Regents, Shubham Goel
 https://github.com/shubham-goel/4D-Humans

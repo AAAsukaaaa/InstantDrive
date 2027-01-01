@@ -11,7 +11,10 @@ __pycache__/
 *.log
 *.pt
 *.pth
+*.ckpt
 *.pkl
+cart_labels.json
+humanpose/
 *.mp4
 *.npy
 *.npz
@@ -32,6 +35,7 @@ build/
 dist/
 data/
 dataset/
+/processed/
 outputs/
 runs/
 cache/

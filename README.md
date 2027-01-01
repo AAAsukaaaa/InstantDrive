@@ -1,10 +1,12 @@
-# InstantDrive v0.3.0
+# InstantDrive v0.4.0
 
-[简体中文](README.zh-CN.md) · [Deployment](docs/deployment.md) · [Scene editing](docs/editing.md) · [Preprocessing](docs/preprocessing.md) · [Measurements](docs/validation-v0.3.0.md) · [CUDA fix](docs/contributor-overflow.md) · [Earlier results](docs/benchmarks.md) · [Architecture](docs/architecture.md)
+[简体中文](README.zh-CN.md) · [Deployment](docs/deployment.md) · [Scene editing](docs/editing.md) · [Preprocessing](docs/preprocessing.md) · [Motion models](docs/smpl-residual.md) · [v0.3.0 measurements](docs/validation-v0.3.0.md) · [CUDA fix](docs/contributor-overflow.md) · [Earlier results](docs/benchmarks.md) · [Architecture](docs/architecture.md)
 
 InstantDrive turns a five-camera Waymo or six-camera nuScenes sequence, LiDAR returns and tracks into an editable 3D Gaussian scene. One CUDA training loop fits the street, moving vehicles, pedestrians, cyclists, sky, cameras and color corrections. A saved scene renders without the dataset. The repository includes the C++ and CUDA code adapted from [InstantGS](https://github.com/jonggul2/InstantGS) and [DriveStudio](https://github.com/ziyc/drivestudio).
 
-**New in v0.3.0**  Raw-data conversion, six-camera training and editable layers now use a single package. Dense pixels can cross the former candidate limit of 131,071 without aborting training. Five-camera checkpoints remain compatible. Turbo keeps lossless RGB packing on 8 GB GPUs. Projects pinned to v0.1.0 can use the [standalone patch](docs/contributor-overflow.md#patch-for-v010-forks).
+**New in v0.4.0**  You can reserve frames before conversion, estimate pedestrian poses with CUDA HMR2 and learn local motion after skinning. nuScenes pushables can be edited independently. [Adaptive smoothing, joint weighting and annotated cart constraints](docs/smpl-residual.md) are experimental and opt-in. Standard fits keep the previous motion model and require no pose weights or manual labels.
+
+**Compatibility** Dense pixels can cross the former candidate limit of 131,071 without aborting training. Five-camera checkpoints remain compatible. Turbo keeps lossless RGB packing on 8 GB GPUs. Projects pinned to v0.1.0 can use the [standalone patch](docs/contributor-overflow.md#patch-for-v010-forks).
 
 **Choose a starting point**
 
@@ -61,6 +63,8 @@ python -m instantdrive build
 python -m unittest discover -s tests -v
 ```
 
+Upgrading from v0.3.0? Use the current source, reinstall the package and rebuild the CUDA extension. `python -c "import instantdrive as m; print(m.__version__, m.__file__)"` should show `0.4.0` from the intended checkout. The [v0.3.0 wheel](https://github.com/AAAsukaaaa/InstantDrive/releases/tag/v0.3.0) is for reproducing the older version.
+
 The first build is separate from training. With the host compiler, CUDA toolkit and CUDA-enabled PyTorch installed, `python -m instantdrive build --arch 8.9` can precompile for a 4090 or 4060 without reserving a GPU. To run the optional GPU tests, set `INSTANTDRIVE_TEST_CUDA=1` and rerun discovery. They generate short five- and six-camera sequences.
 
 ## Reconstruct and verify
@@ -109,6 +113,8 @@ python -m instantdrive render outputs/mini-0655-turbo --camera 0 1 2 3 4 5 --wid
 ```
 
 nuScenes uses 2 Hz keyframes with a rear camera at index 5. Waymo uses 10 Hz with indices 0–4. Keep `input_validation.json`, camera poses and the XYZ-only `lidar/*.npy` files together. InstantDrive requires no separate DriveStudio or InstantGS checkout.
+
+For a train-only subset, add `--holdout-every 5 --holdout-offset 2` to `preprocess`. The converter records the original frame indices in `split.json`. With authorized files, `--hmr2 /models/hmr2.ckpt` generates pose priors. Add `--smpl-model /models/SMPL_NEUTRAL.pkl --smpl-residual-knots 32` to `train` to learn offsets. Omit the input cache with SMPL or `--rigid-accessories`. See [motion options and label format](docs/smpl-residual.md) for examples.
 
 ## Edit a scene
 

@@ -1,10 +1,12 @@
-# InstantDrive v0.3.0
+# InstantDrive v0.4.0
 
-[English](README.md) · [完整部署教程](docs/deployment.zh-CN.md) · [场景编辑教程](docs/editing.zh-CN.md) · [数据预处理](docs/preprocessing.zh-CN.md) · [版本对照](docs/validation-v0.3.0.zh-CN.md) · [CUDA 修复](docs/contributor-overflow.zh-CN.md) · [历史记录](docs/benchmarks.md) · [实现说明](docs/architecture.md)
+[English](README.md) · [完整部署教程](docs/deployment.zh-CN.md) · [场景编辑教程](docs/editing.zh-CN.md) · [数据预处理](docs/preprocessing.zh-CN.md) · [人体与推车](docs/smpl-residual.zh-CN.md) · [v0.3.0 版本对照](docs/validation-v0.3.0.zh-CN.md) · [CUDA 修复](docs/contributor-overflow.zh-CN.md) · [历史记录](docs/benchmarks.md) · [实现说明](docs/architecture.md)
 
 InstantDrive 将 Waymo 的五路或 nuScenes 的六路相机图像、激光雷达和目标轨迹重建为可编辑的动态高斯场景。背景、车辆、行人、骑行者、天空、相机位姿和色彩校正在同一个 CUDA 训练过程中优化。训练完成后，只用 `model.pt` 即可渲染，复制完整的 `layers/` 可以继续编辑。所需 C++ 与 CUDA 源码已随项目提供。
 
-**本版更新**　统一了原始数据转换、六相机训练和可编辑分层，修复高密度画面中像素候选序号达到 131,071 时训练中断的问题。旧版五相机检查点仍可用。8 GB 显卡默认保留 Turbo 的无损 RGB 打包。基于 v0.1.0 的定制项目可单独使用[旧分支兼容补丁](docs/contributor-overflow.zh-CN.md#给-v010-定制分支的补丁)。
+**v0.4.0 新增**　可以在预处理前留出部分时间帧，用 CUDA 估计行人姿态，并在骨骼蒙皮后学习局部位移。nuScenes 的推拉物体可独立编辑。[自适应平滑、关节置信度和推车标注监督](docs/smpl-residual.zh-CN.md)仍处于实验阶段，默认关闭。原有训练命令无需增加权重或人工标注。
+
+**兼容性**　保留了 v0.3.0 的五路、六路重建和高密度场景修复。旧版五相机检查点仍可用。8 GB 显卡默认保留 Turbo 的无损 RGB 打包。基于 v0.1.0 的定制项目可单独使用[旧分支兼容补丁](docs/contributor-overflow.zh-CN.md#给-v010-定制分支的补丁)。
 
 ## 先选运行方式
 
@@ -63,7 +65,11 @@ python -m unittest discover -s tests -v
 
 首次运行会编译本地扩展。显卡被其他训练占用时，若已安装宿主编译器、CUDA Toolkit 和 CUDA 版 PyTorch，可用 `python -m instantdrive build --arch 8.9` 为 4090 或 4060 提前编译。设置环境变量 `INSTANTDRIVE_TEST_CUDA=1` 后重新运行测试会增加 CUDA 检查，测试会自行生成小场景。
 
+从 v0.3.0 升级时，请用当前源码重新安装并编译 CUDA 扩展。运行 `python -c "import instantdrive as m; print(m.__version__, m.__file__)"`，应显示 `0.4.0` 和目标源码路径。原有 [v0.3.0 发布包](https://github.com/AAAsukaaaa/InstantDrive/releases/tag/v0.3.0)仅用于复现旧版。
+
 ## 训练与评测
+
+做留出帧评测时，可在 `preprocess` 命令中加 `--holdout-every 5 --holdout-offset 2`。转换器会先筛选训练帧，原始帧号保存在 `split.json` 中。
 
 训练时可用 `--smpl-residual-knots 32` 让 SMPL 顶点在骨骼驱动后学习局部位移。nuScenes 预处理可用 `--include-pushables` 保留推拉物体的独立轨迹。两项默认关闭，详见[人体残差与推拉物体](docs/smpl-residual.zh-CN.md)。
 
@@ -95,7 +101,7 @@ python -m instantdrive render $Run --camera 0 1 2 3 4 --width 960 -o "$Run/video
 python -m instantdrive edit "$Run/layers" --actor 52 --frame 144 --camera 0
 ```
 
-训练 `000` 时同时替换场景编号和输出目录，示例车辆改用 54 号、第 190 帧。若反复使用相同数据且未启用 SMPL，可加 `--input-cache D:\cache\instantdrive`。第一次写入缓存，后续复用预处理结果，每次训练都重新优化。
+训练 `000` 时同时替换场景编号和输出目录，示例车辆改用 54 号、第 190 帧。若反复使用相同数据且未启用 SMPL 和 `--rigid-accessories`，可加 `--input-cache D:\cache\instantdrive`。第一次写入缓存，后续复用预处理结果，每次训练都重新优化。
 
 `train.json` 记录更新次数、像素覆盖、训练时间和启动到模型保存的累计时间。开启图层时另有 `wall_with_layers_sec`。首次编译、单独评测和视频生成均单独计时。详见[性能记录](docs/benchmarks.md)。
 
