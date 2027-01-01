@@ -406,6 +406,8 @@ class GPUIntegration(unittest.TestCase):
                     str(out),
                     "--profile",
                     "turbo960",
+                    "--rgb-storage",
+                    "packed",
                     "--steps",
                     "5200",
                     "--verify",

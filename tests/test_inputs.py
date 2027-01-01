@@ -11,7 +11,7 @@ import numpy as np
 from PIL import Image
 
 from instantdrive.checkpoint import output_shapes
-from instantdrive.profiles import COMMON, PROFILES, choose_profile, optimizer, scene_budget
+from instantdrive.profiles import COMMON, PROFILES, choose_profile, optimizer, scene_budget, use_packed_rgb
 from instantdrive.waymo import (
     actors,
     allocate_vehicle_points,
@@ -280,6 +280,21 @@ class Resources(unittest.TestCase):
         for x in ["-0.35", "0", "1e-10", "nan", "inf", "1001"]:
             with self.assertRaises(argparse.ArgumentTypeError):
                 _actor_scale(x)
+
+    def test_lossless_target_memory_selection(self):
+        meta = {"frames": 199, "cameras": [{"width": 960, "height": 640}] * 5}
+        small = SimpleNamespace(profile="turbo960", total_mib=8188, free_mib=6400)
+        large = SimpleNamespace(profile="turbo960", total_mib=24576, free_mib=20000)
+        self.assertTrue(use_packed_rgb(small, meta))
+        self.assertFalse(use_packed_rgb(large, meta))
+        large.free_mib = 9000
+        self.assertTrue(use_packed_rgb(large, meta))
+        small.rgb_storage = "raw"
+        self.assertFalse(use_packed_rgb(small, meta))
+        large.rgb_storage = "packed"
+        large.free_mib = 20000
+        self.assertTrue(use_packed_rgb(large, meta))
+        self.assertFalse(use_packed_rgb(SimpleNamespace(profile="quality"), meta))
 
     def test_scene_budget(self):
         for n, mode in [(1, "open"), (60, "busy")]:

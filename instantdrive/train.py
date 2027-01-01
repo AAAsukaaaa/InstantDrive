@@ -18,7 +18,7 @@ from .engine.model import BasicPointCloud, GaussianModel
 from .engine.schedule import training_schedule
 from .input_cache import prepared_inputs
 from .motion import Actors
-from .profiles import MIB, optimizer, scene_budget
+from .profiles import MIB, optimizer, scene_budget, use_packed_rgb
 from .seeds import prepared_seeds
 from .views import Views
 
@@ -29,6 +29,7 @@ def train(args, start_wall, *, retained=None):
     torch.cuda.reset_peak_memory_stats()
     (meta, cameras, points, initial_rgb), input_cache, targets, entry = prepared_inputs(args)
     scene_budget(args, meta)
+    args.pack_rgb = use_packed_rgb(args, meta)
     inputs_ready = time.perf_counter()
     (meta, static_xyz, static_rgb), seed_cache = prepared_seeds(meta, points, initial_rgb, entry)
     del points, initial_rgb
@@ -103,7 +104,10 @@ def train(args, start_wall, *, retained=None):
     min_free = torch.cuda.mem_get_info()[0]
     max_extra = 0
     max_count = len(g.get_xyz)
-    desktop_window = 32 if args.profile in ("quality8", "fast960", "turbo960") else 128
+    # Keep the short queue on lower-memory display cards. Servers can submit
+    # larger groups without changing camera order or the optimizer schedule.
+    desktop_profile = args.profile in ("quality8", "fast960", "turbo960")
+    desktop_window = 32 if args.total_mib <= 12288 and desktop_profile else 128
     checkpoints = set(schedule.density_iterations)
     checkpoints.update(range(1000, opt.iterations, 1000))
     checkpoints.update((1, 200, 400, 600, 800, opt.iterations - 1))
@@ -184,6 +188,13 @@ def train(args, start_wall, *, retained=None):
         target_rgb_bytes=views.rgb_bytes,
         raw_rgb_bytes=views.raw_rgb_bytes,
         packed_frames=views.packed_frames,
+        rgb_storage=(
+            "raw"
+            if not views.packed_frames
+            else "packed"
+            if views.packed_frames == meta["images"]
+            else "mixed"
+        ),
         checked_rgb_frames=views.checked_frames,
         target_mask_bytes=views.bits.numel(),
         target_ray_bytes=views.rays.numel() * 4,

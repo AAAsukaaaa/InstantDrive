@@ -348,6 +348,19 @@ COMMON = {
 }
 
 
+def use_packed_rgb(args, meta):
+    """Keep the low-memory path on desktop GPUs, avoiding a decode per step on larger cards."""
+    if args.profile != "turbo960":
+        return False
+    choice = getattr(args, "rgb_storage", "auto")
+    if choice != "auto":
+        return choice == "packed"
+    raw_bytes = 3 * meta["frames"] * sum(c["width"] * c["height"] for c in meta["cameras"])
+    # Decide before uploading the first camera. Leave at least 8 GiB for
+    # the model, optimizer, rasterizer, driver and the desktop.
+    return args.total_mib <= 12288 or args.free_mib * MIB < raw_bytes + 8192 * MIB
+
+
 def scene_budget(args, meta):
     """Select once before seeding. Never time out or skip an optimizer update."""
     actor_points = sum(t["points"] for t in meta["tracks"])

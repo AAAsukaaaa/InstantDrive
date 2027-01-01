@@ -86,6 +86,12 @@ def parser():
     fit.add_argument("--output", "-o", type=Path, required=True, help="New run directory")
     fit.add_argument("--profile", choices=["auto", *PROFILES], default="auto")
     fit.add_argument(
+        "--rgb-storage",
+        choices=("auto", "packed", "raw"),
+        default="auto",
+        help="turbo960 targets. Use lossless packing on low-memory GPUs or keep raw uint8 to avoid decoding each step",
+    )
+    fit.add_argument(
         "--speed-priority",
         action="store_true",
         help="For turbo960, reduce static point count and update SH less frequently while retaining all pixels, steps and tracks",
@@ -249,6 +255,8 @@ def main():
             raise ValueError("--workers must be positive")
         if args.speed_priority and args.profile != "turbo960":
             raise ValueError("--speed-priority needs --profile turbo960")
+        if args.rgb_storage != "auto" and args.profile != "turbo960":
+            raise ValueError("--rgb-storage packed or raw needs --profile turbo960")
         configure(args)
         if args.layers is None:
             args.layers = args.profile == "turbo960"
