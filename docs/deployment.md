@@ -128,7 +128,7 @@ Install the wheel in a fresh environment with the runtime dependencies already i
 
 ### Reproduce v0.3.0 with the archived wheel
 
-Use the source installation above for v0.4.0. The older wheel predates the [motion and holdout options](smpl-residual.md).
+For v0.4.0, [download and install the release wheel](../README.md#install) or use the source installation above. The older wheel predates the [motion and holdout options](smpl-residual.md).
 
 Download the wheel and `SHA256SUMS` from [v0.3.0](https://github.com/AAAsukaaaa/InstantDrive/releases/tag/v0.3.0) into one fresh directory. With CUDA-enabled PyTorch already installed, verify the file and install the wheel from that directory. Run outside a cloned source tree to check the installed package.
 

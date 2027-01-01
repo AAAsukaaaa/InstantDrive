@@ -1,6 +1,6 @@
 # InstantDrive v0.4.0
 
-[简体中文](README.zh-CN.md) · [Deployment](docs/deployment.md) · [Scene editing](docs/editing.md) · [Preprocessing](docs/preprocessing.md) · [Motion models](docs/smpl-residual.md) · [v0.3.0 measurements](docs/validation-v0.3.0.md) · [CUDA fix](docs/contributor-overflow.md) · [Earlier results](docs/benchmarks.md) · [Architecture](docs/architecture.md)
+[简体中文](README.zh-CN.md) · [Install v0.4.0](#install) · [Deployment](docs/deployment.md) · [Scene editing](docs/editing.md) · [Preprocessing](docs/preprocessing.md) · [Motion models](docs/smpl-residual.md) · [v0.3.0 measurements](docs/validation-v0.3.0.md) · [CUDA fix](docs/contributor-overflow.md) · [Earlier results](docs/benchmarks.md) · [Architecture](docs/architecture.md)
 
 InstantDrive turns a five-camera Waymo or six-camera nuScenes sequence, LiDAR returns and tracks into an editable 3D Gaussian scene. One CUDA training loop fits the street, moving vehicles, pedestrians, cyclists, sky, cameras and color corrections. A saved scene renders without the dataset. The repository includes the C++ and CUDA code adapted from [InstantGS](https://github.com/jonggul2/InstantGS) and [DriveStudio](https://github.com/ziyc/drivestudio).
 
@@ -43,29 +43,59 @@ Training time excludes first compilation, raw-data conversion, saving, verificat
 
 ## Install
 
-Use Python 3.11, CUDA-enabled PyTorch 2.7.0, CUDA Toolkit 12.8 with `nvcc`, a compatible NVIDIA driver, and a GPU with compute capability 8.0 or newer. The reference Linux build uses GCC/G++ 12. Windows x64 uses the C++ workload in Visual Studio 2022 Build Tools, MSVC v143 and Windows SDK. [Step-by-step setup](docs/deployment.md) covers a fresh environment, running without a display, compiling a wheel and checking the GPU.
+[**Download the v0.4.0 wheel**](https://github.com/AAAsukaaaa/InstantDrive/releases/download/v0.4.0/instantdrive-0.4.0-py3-none-any.whl) · [SHA256SUMS](https://github.com/AAAsukaaaa/InstantDrive/releases/download/v0.4.0/SHA256SUMS) · [Release notes](https://github.com/AAAsukaaaa/InstantDrive/releases/tag/v0.4.0)
 
-```sh
-git clone https://github.com/AAAsukaaaa/InstantDrive.git
-cd InstantDrive
-python -m venv .venv
-```
+The same wheel works on Windows x64 and Linux x86-64. It includes the C++ and CUDA sources. You compile the extension locally in step 3. No Git checkout is required for the wheel.
 
-Activate with `source .venv/bin/activate` on Linux or `.\.venv\Scripts\Activate.ps1` in PowerShell. Then run the following commands.
+### 1. Set up Python and CUDA
+
+Use Python 3.11, a compatible NVIDIA driver, CUDA Toolkit 12.8 with `nvcc` and a GPU with compute capability 8.0 or newer. On Linux we tested GCC/G++ 12. On Windows install the “Desktop development with C++” workload in Visual Studio 2022 Build Tools, including MSVC v143 and the Windows SDK. See the [deployment guide](docs/deployment.md) for toolchain setup.
+
+For a fresh install, run `python -m venv .venv` outside any InstantDrive checkout. Activate it with `source .venv/bin/activate` on Linux or `.\.venv\Scripts\Activate.ps1` in PowerShell. To upgrade a v0.3.0 wheel, activate its existing environment instead.
 
 ```sh
 python -m pip install --upgrade pip
 python -m pip install torch==2.7.0 --index-url https://download.pytorch.org/whl/cu128
-python -m pip install -r requirements.txt
-python -m pip install --no-build-isolation --no-deps -e .
-python -m pip check
-python -m instantdrive build
-python -m unittest discover -s tests -v
 ```
 
-Upgrading from v0.3.0? Use the current source, reinstall the package and rebuild the CUDA extension. `python -c "import instantdrive as m; print(m.__version__, m.__file__)"` should show `0.4.0` from the intended checkout. The [v0.3.0 wheel](https://github.com/AAAsukaaaa/InstantDrive/releases/tag/v0.3.0) is for reproducing the older version.
+### 2. Choose one installation method
 
-The first build is separate from training. With the host compiler, CUDA toolkit and CUDA-enabled PyTorch installed, `python -m instantdrive build --arch 8.9` can precompile for a 4090 or 4060 without reserving a GPU. To run the optional GPU tests, set `INSTANTDRIVE_TEST_CUDA=1` and rerun discovery. They generate short five- and six-camera sequences.
+**Direct download (recommended).** pip downloads the official wheel and verifies its SHA-256 checksum.
+
+```sh
+python -m pip install --upgrade "https://github.com/AAAsukaaaa/InstantDrive/releases/download/v0.4.0/instantdrive-0.4.0-py3-none-any.whl#sha256=a1f5c7b81a2a0c956be06b6f1b6ca2967915abb799b72c647204f84933dfeff5"
+```
+
+**Local wheel.** Download [instantdrive-0.4.0-py3-none-any.whl](https://github.com/AAAsukaaaa/InstantDrive/releases/download/v0.4.0/instantdrive-0.4.0-py3-none-any.whl) and [SHA256SUMS](https://github.com/AAAsukaaaa/InstantDrive/releases/download/v0.4.0/SHA256SUMS) into the same folder. In that folder, run `sha256sum -c SHA256SUMS` on Linux. In PowerShell, compare the hash from `Get-FileHash -Algorithm SHA256 .\instantdrive-0.4.0-py3-none-any.whl` with the first field in `SHA256SUMS`. Install only if the checksum matches.
+
+```sh
+python -m pip install --upgrade ./instantdrive-0.4.0-py3-none-any.whl
+```
+
+**Editable source.** Choose this option for development, tests and the scripts under `tools/`. The `git switch` line pins the source to v0.4.0. Skip that line to develop on `main`.
+
+```sh
+git clone https://github.com/AAAsukaaaa/InstantDrive.git
+cd InstantDrive
+git switch --detach v0.4.0
+python -m pip install -r requirements.txt
+python -m pip install --no-build-isolation --no-deps -e .
+```
+
+### 3. Build and verify
+
+Run these commands after installing or upgrading. For a wheel installation, stay outside the source checkout so Python imports the installed package.
+
+```sh
+python -m pip check
+python -m instantdrive build
+python -c "import instantdrive as m; print(m.__version__, m.__file__)"
+```
+
+For v0.4.0, the last command should print `0.4.0` and the expected package path. To precompile for an RTX 4060 or 4090 without a visible GPU, use `python -m instantdrive build --arch 8.9` in place of the build command above.
+
+- Only [raw Waymo TFRecord conversion](docs/preprocessing.md) needs `python -m pip install "protobuf>=4.25,<7" "google-crc32c>=1.5,<2"`.
+- From a source checkout, run `python -m unittest discover -s tests -v`. Set `INSTANTDRIVE_TEST_CUDA=1` to include the five- and six-camera CUDA tests.
 
 ## Reconstruct and verify
 

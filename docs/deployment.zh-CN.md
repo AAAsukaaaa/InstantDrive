@@ -133,7 +133,7 @@ python -m pip check
 
 ### 用旧版发布包复现 v0.3.0
 
-部署 v0.4.0 请用上方的源码安装步骤。旧版 wheel 不包含本次新增的[人体、留出帧和推车选项](smpl-residual.zh-CN.md)。
+安装 v0.4.0 请参阅[正式版安装包下载与安装](../README.zh-CN.md#安装和验证)，也可按上方步骤从源码安装。旧版 wheel 不包含本次新增的[人体、留出帧和推车选项](smpl-residual.zh-CN.md)。
 
 从 [v0.3.0 发布页](https://github.com/AAAsukaaaa/InstantDrive/releases/tag/v0.3.0) 将 wheel 和 `SHA256SUMS` 放到同一个新目录。先安装 CUDA 版 PyTorch，再切换到这个目录验证文件并安装。请在源码目录外检查导入位置。
 

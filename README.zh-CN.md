@@ -1,6 +1,6 @@
 # InstantDrive v0.4.0
 
-[English](README.md) · [完整部署教程](docs/deployment.zh-CN.md) · [场景编辑教程](docs/editing.zh-CN.md) · [数据预处理](docs/preprocessing.zh-CN.md) · [人体与推车](docs/smpl-residual.zh-CN.md) · [v0.3.0 版本对照](docs/validation-v0.3.0.zh-CN.md) · [CUDA 修复](docs/contributor-overflow.zh-CN.md) · [历史记录](docs/benchmarks.md) · [实现说明](docs/architecture.md)
+[English](README.md) · [安装 v0.4.0](#安装和验证) · [完整部署教程](docs/deployment.zh-CN.md) · [场景编辑教程](docs/editing.zh-CN.md) · [数据预处理](docs/preprocessing.zh-CN.md) · [人体与推车](docs/smpl-residual.zh-CN.md) · [v0.3.0 版本对照](docs/validation-v0.3.0.zh-CN.md) · [CUDA 修复](docs/contributor-overflow.zh-CN.md) · [历史记录](docs/benchmarks.md) · [实现说明](docs/architecture.md)
 
 InstantDrive 将 Waymo 的五路或 nuScenes 的六路相机图像、激光雷达和目标轨迹重建为可编辑的动态高斯场景。背景、车辆、行人、骑行者、天空、相机位姿和色彩校正在同一个 CUDA 训练过程中优化。训练完成后，只用 `model.pt` 即可渲染，复制完整的 `layers/` 可以继续编辑。所需 C++ 与 CUDA 源码已随项目提供。
 
@@ -43,29 +43,59 @@ nuScenes mini 的 10 个场景在 4090 上均按 960 × 540、41,400 步训练�
 
 ## 安装和验证
 
-建议使用 Python 3.11、PyTorch 2.7.0 的 CUDA 12.8 版、CUDA Toolkit 12.8 和计算能力至少 8.0 的 NVIDIA 显卡。Linux 参考编译器为 GCC/G++ 12。Windows 需要 Visual Studio 2022 Build Tools 的 C++ 工作负载、MSVC v143 和 Windows SDK。先检查 `nvidia-smi` 与 `nvcc --version`。更多环境检查及故障处理见[部署教程](docs/deployment.zh-CN.md)。
+[**下载 v0.4.0 正式版安装包**](https://github.com/AAAsukaaaa/InstantDrive/releases/download/v0.4.0/instantdrive-0.4.0-py3-none-any.whl) · [SHA256SUMS 校验文件](https://github.com/AAAsukaaaa/InstantDrive/releases/download/v0.4.0/SHA256SUMS) · [版本更新说明](https://github.com/AAAsukaaaa/InstantDrive/releases/tag/v0.4.0)
 
-```sh
-git clone https://github.com/AAAsukaaaa/InstantDrive.git
-cd InstantDrive
-python -m venv .venv
-```
+Windows x64 和 Linux x86-64 使用同一个 wheel 安装包，无需克隆仓库。安装包包含 C++ 和 CUDA 源码，安装后请按第 3 步在目标机器编译扩展。
 
-Linux 用 `source .venv/bin/activate` 激活，PowerShell 用 `.\.venv\Scripts\Activate.ps1`。激活后执行下列命令。
+### 1. 准备 Python 和 CUDA 环境
+
+建议使用 Python 3.11、兼容的 NVIDIA 驱动、含 `nvcc` 的 CUDA Toolkit 12.8 和计算能力至少为 8.0 的 NVIDIA 显卡。Linux 参考编译器为 GCC/G++ 12。Windows 需要 Visual Studio 2022 Build Tools 的“使用 C++ 的桌面开发”工作负载、MSVC v143 和 Windows SDK。工具链配置见[部署教程](docs/deployment.zh-CN.md)。
+
+首次安装时，在源码目录之外运行 `python -m venv .venv`。Linux 用 `source .venv/bin/activate` 激活环境，Windows PowerShell 用 `.\.venv\Scripts\Activate.ps1`。如果从 v0.3.0 的 wheel 升级，直接激活原环境即可。
 
 ```sh
 python -m pip install --upgrade pip
 python -m pip install torch==2.7.0 --index-url https://download.pytorch.org/whl/cu128
-python -m pip install -r requirements.txt
-python -m pip install --no-build-isolation --no-deps -e .
-python -m pip check
-python -m instantdrive build
-python -m unittest discover -s tests -v
 ```
 
-首次运行会编译本地扩展。显卡被其他训练占用时，若已安装宿主编译器、CUDA Toolkit 和 CUDA 版 PyTorch，可用 `python -m instantdrive build --arch 8.9` 为 4090 或 4060 提前编译。设置环境变量 `INSTANTDRIVE_TEST_CUDA=1` 后重新运行测试会增加 CUDA 检查，测试会自行生成小场景。
+### 2. 选择一种安装方式
 
-从 v0.3.0 升级时，请用当前源码重新安装并编译 CUDA 扩展。运行 `python -c "import instantdrive as m; print(m.__version__, m.__file__)"`，应显示 `0.4.0` 和目标源码路径。原有 [v0.3.0 发布包](https://github.com/AAAsukaaaa/InstantDrive/releases/tag/v0.3.0)仅用于复现旧版。
+**在线安装（推荐）**　pip 会从 GitHub 下载正式版安装包，并自动核对 SHA-256。
+
+```sh
+python -m pip install --upgrade "https://github.com/AAAsukaaaa/InstantDrive/releases/download/v0.4.0/instantdrive-0.4.0-py3-none-any.whl#sha256=a1f5c7b81a2a0c956be06b6f1b6ca2967915abb799b72c647204f84933dfeff5"
+```
+
+**本地安装**　把 [instantdrive-0.4.0-py3-none-any.whl](https://github.com/AAAsukaaaa/InstantDrive/releases/download/v0.4.0/instantdrive-0.4.0-py3-none-any.whl) 和 [SHA256SUMS](https://github.com/AAAsukaaaa/InstantDrive/releases/download/v0.4.0/SHA256SUMS) 下载到同一目录并进入该目录。Linux 运行 `sha256sum -c SHA256SUMS`。Windows PowerShell 运行 `Get-FileHash -Algorithm SHA256 .\instantdrive-0.4.0-py3-none-any.whl`，将结果中的哈希值与 `SHA256SUMS` 第一列对照。校验一致后执行以下命令。
+
+```sh
+python -m pip install --upgrade ./instantdrive-0.4.0-py3-none-any.whl
+```
+
+**源码安装**　需要修改代码、运行测试或使用 `tools/` 下的脚本时，建议采用可编辑安装。以下命令使用 v0.4.0 标签。若要在 `main` 分支开发，请跳过 `git switch` 这一行。
+
+```sh
+git clone https://github.com/AAAsukaaaa/InstantDrive.git
+cd InstantDrive
+git switch --detach v0.4.0
+python -m pip install -r requirements.txt
+python -m pip install --no-build-isolation --no-deps -e .
+```
+
+### 3. 编译并验证
+
+首次安装或升级后都需要编译扩展。若使用 wheel，请在源码目录之外执行以下命令，避免 Python 导入其他版本的源码。
+
+```sh
+python -m pip check
+python -m instantdrive build
+python -c "import instantdrive as m; print(m.__version__, m.__file__)"
+```
+
+安装 v0.4.0 后，最后一条命令应显示 `0.4.0` 和预期的安装路径。为 RTX 4060 或 4090 预编译时，如果当前环境看不到显卡，可将上面的编译命令替换为 `python -m instantdrive build --arch 8.9`。
+
+- 仅在[转换原始 Waymo TFRecord](docs/preprocessing.zh-CN.md) 时需要额外运行 `python -m pip install "protobuf>=4.25,<7" "google-crc32c>=1.5,<2"`。
+- 使用源码安装时，可在仓库根目录执行 `python -m unittest discover -s tests -v`。设置环境变量 `INSTANTDRIVE_TEST_CUDA=1` 后再运行，可增加五路和六路相机的 CUDA 测试。
 
 ## 训练与评测
 
