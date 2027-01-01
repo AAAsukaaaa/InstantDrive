@@ -4,7 +4,7 @@
 
 InstantDrive turns a five-camera Waymo or six-camera nuScenes sequence, LiDAR returns and tracks into an editable 3D Gaussian scene. One CUDA training loop fits the street, moving vehicles, pedestrians, cyclists, sky, cameras and color corrections. A saved scene renders without the dataset. The repository includes the C++ and CUDA code adapted from [InstantGS](https://github.com/jonggul2/InstantGS) and [DriveStudio](https://github.com/ziyc/drivestudio).
 
-**New in v0.3.0**  Raw-data conversion, six-camera training and editable layers now use a single package. Dense pixels can cross the former candidate limit of 131,071 without aborting training. Five-camera checkpoints remain compatible. Turbo keeps lossless RGB packing on 8 GB GPUs.
+**New in v0.3.0**  Raw-data conversion, six-camera training and editable layers now use a single package. Dense pixels can cross the former candidate limit of 131,071 without aborting training. Five-camera checkpoints remain compatible. Turbo keeps lossless RGB packing on 8 GB GPUs. Projects pinned to v0.1.0 can use the [standalone patch](docs/contributor-overflow.md#patch-for-v010-forks).
 
 **Choose a starting point**
 
@@ -25,6 +25,15 @@ Each cell shows **training seconds / training-view PSNR in dB**. Every Waymo fit
 | --- | ---: | ---: | ---: |
 | 000 | 31.83 s / 31.61 | 14.11 s / 31.08 | 12.02 s / 30.71 |
 | 066 | 37.59 s / 34.49 | 16.27 s / 34.53 | 14.03 s / 34.12 |
+
+The 8 GB RTX 4060 Laptop rows are single runs with prepared input cache hits and no SMPL. The last two columns include startup, training and saving the model and reference views. They measure time through layer export and through independent reload respectively.
+
+| Waymo | 4060 Turbo | 4060 Speed | Turbo through layers | Turbo through verification |
+| --- | ---: | ---: | ---: | ---: |
+| 000 | 50.25 s / 31.12 | 40.72 s / 30.72 | 54.97 s | 55.68 s |
+| 066 | 47.75 s / 34.71 | 39.01 s / 34.34 | 53.65 s | 54.14 s |
+
+We ran 37 full-width, 41,400-step fits on the 4060 Laptop with cold, warm or disabled input caches. Within one minute, 37 finished training, 24 finished layer export and 21 finished independent verification. Peak sampled board use reached 6,449 MiB including the desktop. Turbo averaged 37.86 s / 30.42 dB on nuScenes mini.
 
 The 10 nuScenes mini scenes ran at 960 × 540 for all 41,400 updates on the 4090. Full-width Quality averaged 46.79 s / 32.34 dB and Turbo averaged 12.21 s / 30.42 dB. The longest Quality fit, `scene-0796`, took 61.48 seconds. Timing depends on scene density, GPU and profile.
 

@@ -99,6 +99,83 @@ def check_reference(root):
     print("High ordinal: all four reference comparisons passed")
 
 
+def check_backport(root):
+    """The optional patch keeps the v0.1.0 CLI and is measured separately from v0.3.0."""
+    todo = {
+        (gpu, scene, mode)
+        for gpu in ("4090", "4060")
+        for scene in ("295", "731", "779")
+        for mode in (("quality", "laptop") if gpu == "4090" else ("laptop",))
+    }
+    traces = {
+        (r["scene"], r["profile"]): r["original_tag_overflow"] for r in rows(root, "full_summary.csv")
+    }
+    points = {}
+    attempts = faults = updates = 0
+    for r in rows(root, "backport-v0.1.0.csv"):
+        gpu, scene, mode = r["gpu"], r["scene"], r["profile"]
+        todo.remove((gpu, scene, mode))
+        width, steps = (960, 41400) if mode == "quality" else (640, 16000)
+        original = traces[scene, mode] if gpu == "4090" else ""
+        initial = int(r["first_points"])
+        if not (
+            int(r["width"]) == width
+            and int(r["steps"]) == int(r["updates"]) == steps
+            and int(r["finite_faults"]) == 0
+            and int(r["views"]) == (995 if scene == "779" else 990)
+            and int(r["reload_views"]) == 15
+            and float(r["reload_mae"]) == 0
+            and 0 < float(r["train_s"]) < math.inf
+            and 0 < float(r["peak_mib"]) < math.inf
+            and original == r["original_overflow"]
+            and initial > LIMIT
+            and points.setdefault((scene, mode), initial) == initial
+        ):
+            raise ValueError((gpu, scene, mode, "backport checks failed"))
+        attempts += 1
+        faults += original == "True"
+        updates += steps
+    if todo or faults != 5:
+        raise ValueError("Incomplete v0.1.0 comparison")
+    print(f"Backport: {attempts} completed fits, {updates:,} verified updates, {faults} original failures")
+
+
+def check_patch_metrics(root):
+    """Verify the independently scored patch runs and the original control."""
+    data = rows(root, "backport-metrics.csv")
+    fits = {(r["gpu"], r["scene"], r["profile"]): r for r in rows(root, "backport-v0.1.0.csv")}
+    expected = {(*key, "patched") for key in fits}
+    expected.add(("4090", "731", "laptop", "unpatched"))
+    targets = {}
+    for row in data:
+        key = row["gpu"], row["scene"], row["profile"]
+        expected.remove((*key, row["variant"]))
+        fit = fits[key]
+        compared = ["steps", "first_points"]
+        if row["variant"] == "patched":
+            compared.extend(("train_s", "peak_mib"))
+        n, m = int(row["targets"]), int(row["covered"])
+        if not (
+            all(row[k] == fit[k] for k in compared)
+            and row["evaluated"] == fit["views"]
+            and int(row["score_width"]) == 960
+            and int(row["seed"]) == 0
+            and 0 <= float(row["reader_mae"]) < 1e-4
+            and 0 < float(row["train_s"]) < math.inf
+            and 0 < float(row["peak_mib"]) < math.inf
+            and 0 < m <= n == targets.setdefault(row["scene"], n)
+            and math.isclose(float(row["coverage"]), m / n, abs_tol=1e-8)
+            and 0 <= float(row["depth_mae_m"]) <= float(row["depth_rmse_m"]) < math.inf
+            and all(math.isfinite(float(row[k])) for k in ("psnr", "dynamic_psnr", "static_psnr"))
+            and -1 <= float(row["ssim_y"]) <= 1
+            and math.isfinite(float(row["lpips_alex"]))
+        ):
+            raise ValueError((key, "patch scores failed"))
+    if expected:
+        raise ValueError("Missing backport scores")
+    print("Compatibility evaluation:", sum(int(r["evaluated"]) for r in data), "views")
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--root", type=Path, default=ROOT)
@@ -106,6 +183,8 @@ def main():
     check_first(root)
     check_trace(root)
     check_reference(root)
+    check_backport(root)
+    check_patch_metrics(root)
 
 
 if __name__ == "__main__":
