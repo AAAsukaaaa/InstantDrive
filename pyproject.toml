@@ -1,5 +1,5 @@
 [build-system]
-requires = ["setuptools>=75.8,<81", "wheel>=0.45"]
+requires = ["setuptools>=77.0.3,<81", "wheel>=0.45"]
 build-backend = "setuptools.build_meta"
 
 [project]
@@ -8,7 +8,8 @@ version = "0.3.0"
 description = "Joint CUDA reconstruction of Waymo and nuScenes driving scenes with dynamic 3D Gaussians"
 readme = "README.md"
 requires-python = ">=3.10,<3.13"
-license = {file = "LICENSE"}
+license = "Apache-2.0"
+license-files = ["LICENSE", "NOTICE", "licenses/DriveStudio.txt"]
 dependencies = [
   "torch==2.7.0",
   "numpy==1.26.4",
@@ -18,7 +19,7 @@ dependencies = [
   "joblib>=1.4,<2",
   "cloudpickle>=3,<4",
   "ninja>=1.11,<2",
-  "setuptools>=75.8,<81",
+  "setuptools>=77.0.3,<81",
   "packaging>=23",
 ]
 
@@ -34,7 +35,7 @@ Issues = "https://github.com/AAAsukaaaa/InstantDrive/issues"
 instantdrive = "instantdrive.__main__:main"
 
 [tool.setuptools]
-license-files = ["LICENSE","NOTICE","licenses/DriveStudio.txt"]
+include-package-data = false
 
 [tool.setuptools.packages.find]
 include = ["instantdrive", "instantdrive.engine"]

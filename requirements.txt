@@ -7,6 +7,10 @@ Pillow>=10,<14
 joblib>=1.4,<2
 cloudpickle>=3,<4
 ninja>=1.11,<2
-setuptools>=75.8,<81
+setuptools>=77.0.3,<81
 wheel>=0.45
 packaging>=23
+
+# Optional. Only raw Waymo TFRecords need both packages below.
+# python -m pip install "protobuf>=4.25,<7" "google-crc32c>=1.5,<2"
+# For faster decoding of legacy .bin.gz files, install "isal>=1.7,<2".
